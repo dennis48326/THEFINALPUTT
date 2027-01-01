@@ -17,13 +17,15 @@ The game's data is read straight from your disc image; none of it is in the prog
 - Your own copy of the game: the disc image (`.iso`, 7.3 GB) of *Tiger Woods PGA TOUR 14: Masters Historic Edition* (USA, Europe),
   title 454109A9, version 0.0.0.6. The program is made from that version's code; others don't work.
 
-This repository has no ready-made program: it would contain code made from the game, so you build it from your own copy (below).
+The [releases](https://github.com/dennis48326/THEFINALPUTT/releases) have the program ready to run. No game data is in it, so it needs your disc image. You can also build it
+yourself (below).
 
 ## How to play
 
-1. Put the disc image in the program's folder or in any folder above it. Its name has to begin with `Tiger Woods` and end in `.iso`. Nothing is unpacked.
-2. Start `tw14.exe`. The launcher opens; the ball starts the game.
-3. Escape goes back to the launcher; a save in progress is finished first.
+1. Download `The-Final-Putt-v<version>-Windows-x64.zip` from the releases and unpack it in a folder of its own, not in Program Files.
+2. Put the disc image in the program's folder or in any folder above it. Its name has to begin with `Tiger Woods` and end in `.iso`. Nothing is unpacked.
+3. Start `tw14.exe`. The launcher opens; the ball starts the game.
+4. Escape goes back to the launcher; a save in progress is finished first.
 
 Saves are in `user`, logs in `logs`, settings in `tw14.toml`, all beside the program.
 
