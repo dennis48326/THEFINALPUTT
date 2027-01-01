@@ -1,0 +1,115 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "The Final Putt",
+  "repo": "dennis48326/THEFINALPUTT",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your Tiger Woods PGA TOUR 14: Masters Historic Edition disc for Xbox 360 (USA, Europe): its image (.iso), or a folder with its files (default.xex).",
+      "help": "The game reads it while you play, so keep it where it is.",
+      "role": "game",
+      "formats": [{ "type": "file", "extensions": ["iso"] }, { "type": "folder" }],
+      "check": { "ids": ["454109A9"] },
+      "dumps": [{ "name": "USA, Europe", "size": 7838695424, "crc32": "1378be51" }]
+    }
+  ],
+  "start": {
+    "program": ["tw14.exe"],
+    "args": ["--data={data}", "--game_data_root={input:game}"],
+    "opens": "game"
+  },
+  "saves": ["{data}/saves"],
+  "folders": {
+    "saves": [{ "path": "{data}/saves" }],
+    "logs": [{ "path": "{data}/logs" }]
+  },
+  "exit_codes": {
+    "10": "ok",
+    "12": "You were signed out of online play: your Discord account signed in on another PC. Each PC needs its own.",
+    "20": "It couldn't open your copy of the game. It has to be Tiger Woods PGA TOUR 14: Masters Historic Edition for Xbox 360. Pick it again on the game's page."
+  },
+  "system": {
+    "windows": { "version": "10", "graphics": { "d3d12": "11_0" } },
+    "minimum": { "os": "Windows 10 or 11, 64-bit", "gpu": "Direct3D 12 or Vulkan" },
+    "notes": "Made and tested on an RTX 2080 SUPER."
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "toml",
+      "file": [{ "path": "{data}/tw14.toml" }]
+    }
+  ],
+  "looks": { "graphics_key": "gpu/driver", "in": "main" },
+  "settings": [
+    {
+      "id": "window", "label": "Window", "group": "Display",
+      "choices": [
+        { "label": "Full Screen", "set": { "ui/fullscreen": "true" } },
+        { "label": "Windowed", "set": { "ui/fullscreen": "false" } }
+      ],
+      "defaults": { "ui/fullscreen": "true" }
+    },
+    {
+      "id": "resolution", "label": "Resolution", "group": "Display",
+      "help": "What the game draws at. 720p is the console's own. 1440p needs a faster graphics card.",
+      "choices": [
+        { "label": "720p", "set": { "gpu/resolution_scale_x": "1", "gpu/resolution_scale_y": "1" } },
+        { "label": "1440p", "set": { "gpu/resolution_scale_x": "2", "gpu/resolution_scale_y": "2" } }
+      ],
+      "defaults": { "gpu/resolution_scale_x": "1", "gpu/resolution_scale_y": "1" }
+    },
+    {
+      "id": "graphics", "label": "Graphics", "group": "Display",
+      "help": "If the picture has faults or the game is slow on your graphics card, try the other one.",
+      "choices": [
+        { "label": "Direct3D 12", "set": { "gpu/driver": "\"d3d12\"" } },
+        { "label": "Vulkan", "set": { "gpu/driver": "\"vulkan\"" } }
+      ],
+      "defaults": { "gpu/driver": "\"d3d12\"" }
+    },
+    {
+      "id": "frame_rate", "label": "Course Speed", "group": "Display",
+      "help": "Frames per second on a course. The ball flies the same at both. Menus always run at 60.",
+      "choices": [
+        { "label": "60 FPS", "set": { "tw14/frame_rate": "60" } },
+        { "label": "30 FPS, as on the Console", "set": { "tw14/frame_rate": "30" } }
+      ],
+      "defaults": { "tw14/frame_rate": "60" }
+    },
+    {
+      "id": "volume", "label": "Volume", "group": "Game",
+      "help": "1 is the game's own volume.",
+      "slider": { "key": "apu/gain", "min": 0, "max": 1, "step": 0.05, "format": "%.2f" },
+      "defaults": { "apu/gain": "1.00" }
+    },
+    {
+      "id": "vibration", "label": "Vibration", "group": "Game",
+      "choices": [
+        { "label": "On", "set": { "hid/vibration": "true" } },
+        { "label": "Off", "set": { "hid/vibration": "false" } }
+      ],
+      "defaults": { "hid/vibration": "true" }
+    },
+    {
+      "id": "voice", "label": "Voice Chat", "group": "Online",
+      "help": "Listen plays the other players' voices. Talk also uses your microphone.",
+      "choices": [
+        { "label": "Off", "set": { "tw14/voice": "\"off\"" } },
+        { "label": "Listen", "set": { "tw14/voice": "\"listen\"" } },
+        { "label": "Talk", "set": { "tw14/voice": "\"talk\"" } }
+      ],
+      "defaults": { "tw14/voice": "\"listen\"" }
+    },
+    {
+      "id": "play", "label": "When You Press Play", "group": "Online",
+      "help": "The Final Putt's own launcher is where you sign in with Discord for online play. Once per PC is enough.",
+      "in": "args",
+      "choices": [
+        { "label": "Start the Game", "args": [] },
+        { "label": "Open The Final Putt's Launcher", "args": ["--launcher"] }
+      ]
+    }
+  ]
+}
