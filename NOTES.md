@@ -180,6 +180,7 @@ Open:
   lost", back to the menu, a search starts from there; the loss is his. Three and four players: lobby, loading screen, first hole; one of four leaves: the others play on.
 - Invitation sent, declined, and accepted, by controller. Voice with test tones both ways, not with a real microphone.
 - In a test on 2026-12-29 both copies crashed in the graphics driver at the same moment and Windows restarted (0xEF). Cause not known.
+- Empty boxes after Start, only when signed in (2027-01-01): the server had learnt to answer questions for texts (for NHL 11) and had none for this game, so the pages that ask for an EA account were empty. `[new player] FirstTimeFlag = 0` in the server's `ea.txt` skips them; `[texts]` has the words for country clubs. After a change to the server, start this game signed in.
 - Country clubs: join and create open; creating one was not tried to the end.
 - Server gone for 40 s: "Connection lost", the game goes on, Sign in to EA works once it is back. Server down at the start: 4 s, then offline. Without
   an account: as before.
