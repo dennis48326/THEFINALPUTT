@@ -1,0 +1,45 @@
+# The game: your own copy
+*.iso
+*.xex
+*.xiso
+*.ast
+*.vp6
+
+# The SDK: fetched and patched (README, "Build it yourself")
+/sdk/
+
+# Made from the game's program, never to be committed
+generated/
+assets/
+/tw14_cover/
+
+# Builds, logs, saves, settings
+out/
+build/
+logs/
+dist/
+/tw14/userdata*/
+user/
+tw14.toml
+*.exe
+*.dll
+*.pdb
+*.obj
+*.lib
+*.log
+*.csv
+*.dmp
+*.bin
+*.pickle
+*.png
+*.bmp
+*.wav
+*.zip
+__pycache__/
+
+# The player's key for the server
+*.key
+
+.vs/
+.vscode/
+.idea/

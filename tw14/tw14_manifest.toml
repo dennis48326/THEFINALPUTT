@@ -1,0 +1,10 @@
+[project]
+name = "tw14"
+sdk_version = "0.15.0"
+game_root = "../Tiger Woods PGA Tour 14 - Masters Historic Edition (USA, Europe).iso"
+hook_sources = ["src"]
+
+[entrypoint]
+file_path = "default.xex"
+out_directory_path = "generated/default"
+includes = []

@@ -1,0 +1,2954 @@
+diff --git a/include/rex/hid/input_system.h b/include/rex/hid/input_system.h
+index 6a34d27..b92684c 100644
+--- a/include/rex/hid/input_system.h
++++ b/include/rex/hid/input_system.h
+@@ -54,7 +54,7 @@ class REX_HID_API InputSettings final : public SettingOwner {
+  * reads neutral. Without focus the pads read neutral unless background_input is on.
+  * AcquireUIBlock makes every user neutral. Any thread.
+  */
+-REX_DECLARE_INTERFACE(IInputSystem, 9)
++REX_DECLARE_INTERFACE(IInputSystem, 10)
+   static constexpr u32 kMaxUsers = 4;
+ 
+   /** The user value for GetKeystroke that takes a keystroke from any user. */
+@@ -139,6 +139,11 @@ REX_DECLARE_INTERFACE(IInputSystem, 9)
+ 
+   virtual void ReleaseUIBlock() = 0;
+ 
++  /**
++   * Reads every pad at once for a dialog, also during a UI block.
++   */
++  [[nodiscard]] virtual PadState GetUIState() = 0;
++
+   virtual bool IsKeyDown(VirtualKey key) const = 0;
+ 
+   virtual bool IsAnyKeyDown() const = 0;
+diff --git a/include/rex/kernel/xboxkrnl.h b/include/rex/kernel/xboxkrnl.h
+index 08168a8..4573e27 100644
+--- a/include/rex/kernel/xboxkrnl.h
++++ b/include/rex/kernel/xboxkrnl.h
+@@ -164,7 +164,8 @@ inline void FillXVideoMode(const VideoMode& mode, X_VIDEO_MODE& out) {
+   out.display_width = mode.width;
+   out.display_height = mode.height;
+   out.is_interlaced = 0;
+-  out.is_widescreen = mode.width * 3 >= mode.height * 4;
++  // Wider than 4:3. With >= a 4:3 mode (640x480, 1024x768) told the title it was widescreen.
++  out.is_widescreen = mode.width * 3 > mode.height * 4;
+   out.is_hi_def = mode.width >= 1280 || mode.height >= 720;
+   out.refresh_rate = mode.refresh_rate;
+   out.video_standard = 1;
+diff --git a/include/rex/readback_hints.h b/include/rex/readback_hints.h
+new file mode 100644
+index 0000000..9a117d7
+--- /dev/null
++++ b/include/rex/readback_hints.h
+@@ -0,0 +1,30 @@
++/**
++ * @file        rex/readback_hints.h
++ * @brief       What a port knows about its title's reads of render to texture results
++ */
++
++#pragma once
++
++#include <rex/platform.h>
++#include <rex/types.h>
++
++namespace rex::gpu {
++
++/**
++ * For the readback_resolve mode "once". That mode reads back what is drawn once and leaves out what
++ * is drawn picture after picture, which is wrong for a texture the CPU reads after a few drawings in
++ * a row. Physical addresses, 0 for unused entries.
++ */
++struct ReadbackHints {
++  static constexpr u32 kCount = 8;
++  u32 always[kCount] = {}; /**< The CPU reads these after every drawing. */
++  u32 never[kCount] = {};  /**< The CPU never reads these. */
++};
++
++/** Replaces the earlier hints. Any thread. */
++REX_API void SetReadbackHints(const ReadbackHints& hints);
++
++/** Returns 1 for always, -1 for never, 0 without a hint. */
++REX_API int GetReadbackHint(u32 physical_address);
++
++}  // namespace rex::gpu
+diff --git a/include/rex/xam/live.h b/include/rex/xam/live.h
+new file mode 100644
+index 0000000..cbc9a5d
+--- /dev/null
++++ b/include/rex/xam/live.h
+@@ -0,0 +1,75 @@
++/**
++ * @file        rex/xam/live.h
++ * @brief       What a port supplies to be signed in to Xbox Live
++ */
++
++#pragma once
++
++#include <string>
++#include <vector>
++
++#include <rex/platform.h>
++#include <rex/types.h>
++
++namespace rex::xam {
++
++/** One entry of the player's friends list. */
++struct LiveFriend {
++  u64 xuid = 0;
++  std::string name;     /**< Up to 15 characters. */
++  bool online = false;
++  bool playing = false; /**< In this game. */
++  bool asked = false;   /**< The player asked them, and they have not answered. */
++  bool asks = false;    /**< They asked the player. */
++  bool invites = false; /**< They invite the player to `session`. */
++  u64 session = 0;
++};
++
++/** The stand-in for Xbox Live. Its calls come from any thread. */
++class ILive {
++ public:
++  virtual ~ILive() = default;
++  virtual bool IsSignedIn() = 0;
++  virtual u64 GetXUID() = 0;
++  virtual std::string GetName() = 0;
++  virtual std::vector<LiveFriend> GetFriends() = 0;
++  /**
++   * Finds what answers for a server of the title.
++   *
++   * @param host The name the title looked up.
++   * @return A TCP port on this computer, 0 when nothing answers for it.
++   */
++  virtual u16 GetServerPort(const std::string& host, u16 port) = 0;
++  /**
++   * Finds what stands for a UDP port of another player in the match.
++   *
++   * @return A UDP port on this computer that passes on what it gets and sends on what the other player
++   *         sends, 0 when there is none.
++   */
++  virtual u16 GetPeerPort(u64 xuid, u16 port) = 0;
++  /** Says which player's port a port from GetPeerPort stands for. Returns false for any other port. */
++  virtual bool FindPeer(u16 local, u64* xuid, u16* port) = 0;
++  /** Called when the title bound a UDP socket: the port it asked for, and the one it has. */
++  virtual void OnBound(u16 port, u16 local) = 0;
++  /** Invites a friend to a session, by its ID. */
++  virtual void Invite(u64 xuid, u64 session) = 0;
++  /** Tells a friend what comes of their invitation. */
++  virtual void AnswerInvite(u64 xuid, bool yes) = 0;
++};
++
++/** Connects the stand-in, which outlives the title. Null, the default, is a console without Live. */
++REX_XAM_API void SetLive(ILive* live);
++
++/** Returns the stand-in while the player is signed in to it, else null. */
++REX_XAM_API ILive* GetLive();
++
++/** Invites a friend to the session the title has open. Returns false when there is none. */
++REX_XAM_API bool InviteToSession(u64 xuid);
++
++/**
++ * Tells the title that IsSignedIn or the friends list changed. Friends that newly invite the player make a
++ * question, whose yes the title gets as an accepted invitation.
++ */
++REX_XAM_API void NotifyLiveChange(bool friends_only);
++
++}  // namespace rex::xam
+diff --git a/src/base/CMakeLists.txt b/src/base/CMakeLists.txt
+index 91d0546..78507be 100644
+--- a/src/base/CMakeLists.txt
++++ b/src/base/CMakeLists.txt
+@@ -11,6 +11,7 @@ target_sources(
+           byte_swap.cpp
+           cli_arg_list.cpp
+           clock.cpp
++          readback_hints.cpp
+           crash.cpp
+           exception_handler.cpp
+           hash.cpp
+diff --git a/src/base/readback_hints.cpp b/src/base/readback_hints.cpp
+new file mode 100644
+index 0000000..554f990
+--- /dev/null
++++ b/src/base/readback_hints.cpp
+@@ -0,0 +1,38 @@
++/**
++ * @file        base/readback_hints.cpp
++ */
++
++#include <atomic>
++
++#include <rex/readback_hints.h>
++
++namespace rex::gpu {
++
++namespace {
++std::atomic<u32> g_always[ReadbackHints::kCount];
++std::atomic<u32> g_never[ReadbackHints::kCount];
++}  // namespace
++
++void SetReadbackHints(const ReadbackHints& hints) {
++  for (u32 i = 0; i < ReadbackHints::kCount; ++i) {
++    g_always[i].store(hints.always[i], std::memory_order_relaxed);
++    g_never[i].store(hints.never[i], std::memory_order_relaxed);
++  }
++}
++
++int GetReadbackHint(u32 physical_address) {
++  if (!physical_address) {
++    return 0;
++  }
++  for (u32 i = 0; i < ReadbackHints::kCount; ++i) {
++    if (g_always[i].load(std::memory_order_relaxed) == physical_address) {
++      return 1;
++    }
++    if (g_never[i].load(std::memory_order_relaxed) == physical_address) {
++      return -1;
++    }
++  }
++  return 0;
++}
++
++}  // namespace rex::gpu
+diff --git a/src/gpu/xenos/command_processor.cpp b/src/gpu/xenos/command_processor.cpp
+index f37f346..75af4c2 100644
+--- a/src/gpu/xenos/command_processor.cpp
++++ b/src/gpu/xenos/command_processor.cpp
+@@ -21,6 +21,7 @@
+ 
+ #include <format>
+ 
++#include <rex/readback_hints.h>
+ #include <rex/bit.h>
+ #include <rex/platform/perf.h>
+ #include <rex/logging/log_category.h>
+@@ -58,6 +59,9 @@ ReadbackResolveMode ParseReadbackResolveMode(std::string_view value) {
+   if (value == "full") {
+     return ReadbackResolveMode::kFull;
+   }
++  if (value == "once") {
++    return ReadbackResolveMode::kOnce;
++  }
+   return ReadbackResolveMode::kDisabled;
+ }
+ 
+@@ -304,6 +308,34 @@ ReadbackResolveMode CommandProcessor::GetReadbackResolveMode(
+                                          : ReadbackResolveMode::kDisabled;
+ }
+ 
++bool CommandProcessor::SkipReadbackOfRepeatedResolve(ReadbackResolveMode mode, u64 resolve_key,
++                                                     u64 frame) {
++  if (mode != ReadbackResolveMode::kOnce) {
++    return false;
++  }
++  if (const int hint = GetReadbackHint(u32(resolve_key >> 32))) {
++    return hint < 0;
++  }
++  constexpr u64 kRepeatFrames = 3;
++  constexpr size_t kMaxRanges = 4096;
++  if (readback_resolve_history_.size() > kMaxRanges) {
++    readback_resolve_history_.clear();
++  }
++  auto [it, is_new] = readback_resolve_history_.try_emplace(resolve_key, ResolveHistory{frame, false});
++  ResolveHistory& history = it->second;
++  // Further resolves of a range in the same frame go the way of the first one.
++  if (!is_new && history.last_frame != frame) {
++    history.repeated = frame - history.last_frame <= kRepeatFrames;
++    history.last_frame = frame;
++  }
++  const bool repeated = history.repeated;
++  if (!repeated) {
++    REXGPU_DEBUG("Reading back a resolve at {:08X}, {} bytes, frame {}", u32(resolve_key >> 32),
++                 u32(resolve_key), frame);
++  }
++  return repeated;
++}
++
+ bool CommandProcessor::IsReadbackMemexportEnabled() const {
+   if (driver_readback_memexport_ != nullptr &&
+       driver_readback_memexport_->GetLayer() != SettingLayer::kDefault) {
+diff --git a/src/gpu/xenos/command_processor.h b/src/gpu/xenos/command_processor.h
+index a255c1e..231817f 100644
+--- a/src/gpu/xenos/command_processor.h
++++ b/src/gpu/xenos/command_processor.h
+@@ -51,6 +51,8 @@ enum class ReadbackResolveMode : u8 {
+   kFast,
+   kSome,
+   kFull,
++  // As kFull, but without the ranges that are written again every frame.
++  kOnce,
+ };
+ 
+ struct SwapState {
+@@ -395,6 +397,23 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
+   SwapPostEffect GetActualSwapPostEffect() const { return swap_post_effect_actual_; }
+ 
+   ReadbackResolveMode GetReadbackResolveMode(bool legacy_readback_resolve_enabled) const;
++
++  /**
++   * Whether the "once" mode leaves out the readback of a resolve.
++   *
++   * Reading back makes the CPU wait for the GPU. Titles read a texture back that they draw once,
++   * such as a generated face, not the targets of every frame.
++   *
++   * @param mode The current mode. Other modes never leave out a readback.
++   * @param resolve_key The written range, from BuildReadbackResolveKey.
++   * @param frame The current frame number.
++   */
++  bool SkipReadbackOfRepeatedResolve(ReadbackResolveMode mode, u64 resolve_key, u64 frame);
++  struct ResolveHistory {
++    u64 last_frame;
++    bool repeated;
++  };
++  std::unordered_map<u64, ResolveHistory> readback_resolve_history_;
+   bool IsReadbackMemexportEnabled() const;
+ 
+   TitleInfo title_info_;
+diff --git a/src/gpu/xenos/d3d12/command_processor.cpp b/src/gpu/xenos/d3d12/command_processor.cpp
+index 73cab1f..2319fe9 100644
+--- a/src/gpu/xenos/d3d12/command_processor.cpp
++++ b/src/gpu/xenos/d3d12/command_processor.cpp
+@@ -13,6 +13,10 @@
+ #include <algorithm>
+ #include <cstdarg>
+ #include <cstring>
++#include <cmath>
++#include <cstdlib>
++#include <format>
++#include <set>
+ #include <sstream>
+ #include <utility>
+ 
+@@ -56,7 +60,8 @@ D3D12CommandProcessor::D3D12CommandProcessor(D3D12XenosGraphicsDriver* graphics_
+                                              IPhysicalWriteWatch& watch,
+                                              IGuestInterrupts& interrupts)
+     : CommandProcessor(graphics_system, info, memory, watch, interrupts),
+-      deferred_command_list_(*this) {
++      deferred_command_list_(*this),
++      early_command_list_(*this) {
+   driver_readback_memexport_ = &GetD3D12Settings().readback_memexport;
+ }
+ D3D12CommandProcessor::~D3D12CommandProcessor() = default;
+@@ -2154,6 +2159,19 @@ Shader* D3D12CommandProcessor::LoadShader(xenos::ShaderType shader_type,
+   return pipeline_cache_->LoadShader(shader_type, host_address, dword_count);
+ }
+ 
++namespace {
++bool DiagEnabled() {
++  static const bool on = [] {
++    char* v = nullptr;
++    size_t n = 0;
++    bool r = _dupenv_s(&v, &n, "REX_DIAG_CONSTS") == 0 && v != nullptr;
++    std::free(v);
++    return r;
++  }();
++  return on;
++}
++}  // namespace
++
+ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType primitive_type,
+                                       [[maybe_unused]] u32 index_count,
+                                       [[maybe_unused]] IndexBuffer* index_buffer_info,
+@@ -2169,12 +2187,60 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
+ 
+   bool surface_pitch_is_zero = regs.Get<xenos::reg::RB_SURFACE_INFO>().surface_pitch == 0;
+ 
++  // HOBBIT diagnostic: REX_DIAG_CONSTS=1 logs float constants that are NaN, infinite or huge.
++  {
++    static const bool diag = DiagEnabled();
++    static u64 diag_draws = 0;
++    static u32 diag_reports = 0;
++    if (diag && diag_reports < 400) {
++      ++diag_draws;
++      const u32* c = &regs.values[std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X)];
++      for (u32 i = 0; i < 512 * 4 && diag_reports < 400; ++i) {
++        f32 f = std::bit_cast<f32>(c[i]);
++        if ((c[i] & 0x7F800000u) != 0x4B000000u &&
++            (std::isnan(f) || std::isinf(f) || std::fabs(f) > 1.0e6f)) {
++          ++diag_reports;
++          REXGPU_WARN("DIAG draw {} {} c{}.{} = {} (0x{:08X})", diag_draws,
++                      i >= 256 * 4 ? "pixel" : "vertex", (i >> 2) & 255, "xyzw"[i & 3], f,
++                      c[i]);
++        }
++      }
++    }
++  }
++
++  // HOBBIT diagnostic: distinct render target format / exp bias combinations.
++  if (DiagEnabled()) {
++    static std::set<u64> seen;
++    u64 key = 0;
++    for (u32 rt = 0; rt < 4; ++rt) {
++      auto ci = regs.Get<xenos::reg::RB_COLOR_INFO>(xenos::reg::RB_COLOR_INFO::kRTRegisterIndices[rt]);
++      key = key * 1024 + ((u32(ci.color_format) << 6) | (u32(ci.color_exp_bias) & 63));
++    }
++    u32 mask = regs.Get<xenos::reg::RB_COLOR_MASK>().value;
++    key = key * 65536 + (mask & 0xFFFF);
++    if (seen.insert(key).second && seen.size() < 200) {
++      std::string line;
++      for (u32 rt = 0; rt < 4; ++rt) {
++        if (!((mask >> (rt * 4)) & 0xF)) continue;
++        auto ci = regs.Get<xenos::reg::RB_COLOR_INFO>(xenos::reg::RB_COLOR_INFO::kRTRegisterIndices[rt]);
++        line += std::format(" rt{}: fmt {} bias {}", rt, u32(ci.color_format), i32(ci.color_exp_bias));
++      }
++      REXGPU_WARN("DIAG rt combo{} (mask {:04X})", line, mask & 0xFFFF);
++    }
++  }
++
+   auto vertex_shader = static_cast<D3D12Shader*>(GetActiveVertexShader());
+   if (!vertex_shader) {
+     return false;
+   }
+   pipeline_cache_->AnalyzeShaderUCode(*vertex_shader);
+   bool memexport_used_vertex = vertex_shader->GetMemExportEMWritten() != 0;
++  if (memexport_used_vertex && DiagEnabled()) {
++    static std::set<u64> seen;
++    if (seen.insert(vertex_shader->GetUcodeDataHash()).second) {
++      REXGPU_WARN("DIAG memexport vertex shader {:016X}", vertex_shader->GetUcodeDataHash());
++    }
++  }
+ 
+   bool primitive_polygonal = draw_state::IsPrimitivePolygonal(regs);
+   bool is_rasterization_done =
+@@ -2696,6 +2762,22 @@ bool D3D12CommandProcessor::IssueDrawMemexportReadbackFastPath(u32 total_size) {
+ 
+ bool D3D12CommandProcessor::IssueCopy() {
+   REX_PROFILE_SCOPE("gpu");
++  if (DiagEnabled()) {
++    const xenos::RegisterFile& regs = *register_file_;
++    static std::set<u64> seen;
++    auto ci = regs.Get<xenos::reg::RB_COLOR_INFO>();
++    auto di = regs.Get<xenos::reg::RB_COPY_DEST_INFO>();
++    auto cc = regs.Get<xenos::reg::RB_COPY_CONTROL>();
++    u64 key = (u64(ci.color_format) << 40) | (u64(u32(ci.color_exp_bias) & 63) << 32) |
++              (u64(di.copy_dest_format) << 16) | (u64(u32(di.copy_dest_exp_bias) & 63) << 8) |
++              (u64(cc.copy_src_select) << 4) | u64(cc.depth_clear_enable);
++    if (seen.insert(key).second && seen.size() < 200) {
++      REXGPU_WARN("DIAG copy src_select {} rt fmt {} bias {} -> dest fmt {} number {} bias {} swap {}",
++                  u32(cc.copy_src_select), u32(ci.color_format), i32(ci.color_exp_bias),
++                  u32(di.copy_dest_format), u32(di.copy_dest_number), i32(di.copy_dest_exp_bias),
++                  u32(di.copy_dest_swap));
++    }
++  }
+   if (!BeginSubmission(true)) {
+     return false;
+   }
+@@ -2726,6 +2808,11 @@ bool D3D12CommandProcessor::IssueCopyReadbackResolvePath() {
+ 
+   bool is_scaled = texture_cache_->IsDrawResolutionScaled();
+   u64 resolve_key = BuildReadbackResolveKey(written_address, written_length);
++  if (SkipReadbackOfRepeatedResolve(
++          GetReadbackResolveMode(GetD3D12Settings().readback_resolve.Get()), resolve_key,
++          frame_current_)) {
++    return true;
++  }
+   ReadbackBuffer& rb = readback_buffers_[resolve_key];
+   rb.last_used_frame = frame_current_;
+ 
+@@ -3123,6 +3210,15 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
+ 
+     deferred_command_list_.Reset();
+ 
++    // Requested ranges have to be seen again by a submission, see SharedMemory::ResetPagesUsed.
++    early_command_list_.Reset();
++    early_commands_used_ = false;
++    if (shared_memory_) {
++      shared_memory_->ResetPagesUsed();
++    }
++    vertex_buffers_in_sync_[0] = 0;
++    vertex_buffers_in_sync_[1] = 0;
++
+     ff_viewport_update_needed_ = true;
+     ff_scissor_update_needed_ = true;
+     ff_blend_factor_update_needed_ = true;
+@@ -3245,6 +3341,14 @@ bool D3D12CommandProcessor::EndSubmission(bool is_swap) {
+                               2 * timestamp_slot);
+     }
+ #endif
++    if (early_commands_used_) {
++      // A call of its own: the buffer then returns to the common state, and is synchronized.
++      early_command_list_.Execute(command_list_, command_list_1_);
++      command_list_->Close();
++      ID3D12CommandList* early_command_lists[] = {command_list_};
++      direct_queue->ExecuteCommandLists(1, early_command_lists);
++      command_list_->Reset(command_allocator, nullptr);
++    }
+     deferred_command_list_.Execute(command_list_, command_list_1_);
+ #ifdef REXGLUE_ENABLE_PERF_COUNTERS
+     if (timestamp_slot != GPUTimestampRing::kNoSlot) {
+diff --git a/src/gpu/xenos/d3d12/command_processor.h b/src/gpu/xenos/d3d12/command_processor.h
+index ee5c81c..a7df19b 100644
+--- a/src/gpu/xenos/d3d12/command_processor.h
++++ b/src/gpu/xenos/d3d12/command_processor.h
+@@ -67,6 +67,11 @@ class D3D12CommandProcessor : public CommandProcessor {
+     return *static_cast<gpu::d3d12::D3D12Provider*>(graphics_system_->GetProvider());
+   }
+ 
++  /** Runs before the submission's other commands. Only for uploads to the shared memory buffer. */
++  DeferredCommandList& GetEarlyCommandList() {
++    early_commands_used_ = true;
++    return early_command_list_;
++  }
+   DeferredCommandList& GetDeferredCommandList() {
+     REX_ASSERT(submission_open_);
+     return deferred_command_list_;
+@@ -457,6 +462,8 @@ class D3D12CommandProcessor : public CommandProcessor {
+   ID3D12GraphicsCommandList* command_list_ = nullptr;
+   ID3D12GraphicsCommandList1* command_list_1_ = nullptr;
+   DeferredCommandList deferred_command_list_;
++  DeferredCommandList early_command_list_;
++  bool early_commands_used_ = false;
+ 
+   bool debug_markers_enabled_ = false;
+ 
+diff --git a/src/gpu/xenos/d3d12/shared_memory.cpp b/src/gpu/xenos/d3d12/shared_memory.cpp
+index 74d49c7..662a830 100644
+--- a/src/gpu/xenos/d3d12/shared_memory.cpp
++++ b/src/gpu/xenos/d3d12/shared_memory.cpp
+@@ -34,6 +34,7 @@ D3D12SharedMemory::~D3D12SharedMemory() {
+ 
+ bool D3D12SharedMemory::Initialize() {
+   SetExactWriteInvalidation(command_processor_.GetXenosSettings().exact_write_invalidation.Get());
++  SetEarlyUploads(command_processor_.GetXenosSettings().early_uploads.Get());
+   InitializeCommon();
+ 
+   const gpu::d3d12::D3D12Provider& provider = command_processor_.GetD3D12Provider();
+@@ -295,14 +296,18 @@ bool D3D12SharedMemory::AllocateSparseHostGPUMemoryRange(u32 offset_allocations,
+   return true;
+ }
+ 
+-bool D3D12SharedMemory::UploadRanges(const std::vector<std::pair<u32, u32>>& upload_page_ranges) {
++bool D3D12SharedMemory::UploadRanges(const std::vector<std::pair<u32, u32>>& upload_page_ranges,
++                                     bool early) {
+   REX_PROFILE_SCOPE("gpu");
+   if (upload_page_ranges.empty()) {
+     return true;
+   }
+-  CommitUAVWritesAndTransitionBuffer(D3D12_RESOURCE_STATE_COPY_DEST);
+-  command_processor_.SubmitBarriers();
+-  auto& command_list = command_processor_.GetDeferredCommandList();
++  if (!early) {
++    CommitUAVWritesAndTransitionBuffer(D3D12_RESOURCE_STATE_COPY_DEST);
++    command_processor_.SubmitBarriers();
++  }
++  auto& command_list = early ? command_processor_.GetEarlyCommandList()
++                             : command_processor_.GetDeferredCommandList();
+   for (auto upload_range : upload_page_ranges) {
+     u32 upload_range_start = upload_range.first;
+     u32 upload_range_length = upload_range.second;
+diff --git a/src/gpu/xenos/d3d12/shared_memory.h b/src/gpu/xenos/d3d12/shared_memory.h
+index 122cf1e..3f4b406 100644
+--- a/src/gpu/xenos/d3d12/shared_memory.h
++++ b/src/gpu/xenos/d3d12/shared_memory.h
+@@ -81,7 +81,8 @@ class D3D12SharedMemory : public SharedMemory {
+  protected:
+   bool AllocateSparseHostGPUMemoryRange(u32 offset_allocations, u32 length_allocations) override;
+ 
+-  bool UploadRanges(const std::vector<std::pair<u32, u32>>& upload_page_ranges) override;
++  bool UploadRanges(const std::vector<std::pair<u32, u32>>& upload_page_ranges,
++                    bool early) override;
+ 
+  private:
+   D3D12CommandProcessor& command_processor_;
+diff --git a/src/gpu/xenos/draw_state.cpp b/src/gpu/xenos/draw_state.cpp
+index ec87cb5..f3d619c 100644
+--- a/src/gpu/xenos/draw_state.cpp
++++ b/src/gpu/xenos/draw_state.cpp
+@@ -928,6 +928,35 @@ bool GetResolveInfo(const XenosSettings& settings, const xenos::RegisterFile& re
+          color_info.color_format == xenos::ColorRenderTargetFormat::k_16_16_16_16)) {
+       exp_bias = std::min(exp_bias + static_cast<i32>(5), static_cast<i32>(31));
+     }
++    // An integer destination number format stores the biased value as an integer, not as a
++    // normalized fraction (LEGO The Hobbit resolves its 7e3 HDR target to k_16_16_16_16 UINT
++    // with bias +11, a 5.11 fixed point encoding). The resolve shaders only write normalized
++    // values, so fold the normalization scale into the bias: unorm(v * 2^(bias - bits)) stores
++    // v * 2^bias * (2^bits - 1) / 2^bits, the integer to within rounding.
++    if (rb_copy_dest_info.copy_dest_number == xenos::SurfaceNumberFormat::kUnsignedInteger ||
++        rb_copy_dest_info.copy_dest_number == xenos::SurfaceNumberFormat::kSignedInteger) {
++      i32 channel_bits = 0;
++      switch (static_cast<xenos::ColorFormat>(dest_format)) {
++        case xenos::ColorFormat::k_8:
++        case xenos::ColorFormat::k_8_8:
++        case xenos::ColorFormat::k_8_8_8_8:
++          channel_bits = 8;
++          break;
++        case xenos::ColorFormat::k_16:
++        case xenos::ColorFormat::k_16_16:
++        case xenos::ColorFormat::k_16_16_16_16:
++          channel_bits = 16;
++          break;
++        default:
++          break;
++      }
++      if (channel_bits) {
++        if (rb_copy_dest_info.copy_dest_number == xenos::SurfaceNumberFormat::kSignedInteger) {
++          --channel_bits;
++        }
++        exp_bias = std::max(exp_bias - channel_bits, static_cast<i32>(-32));
++      }
++    }
+     info_out.color_original_base = color_info.color_base;
+   } else {
+     info_out.color_original_base = 0;
+diff --git a/src/gpu/xenos/format/dxbc.h b/src/gpu/xenos/format/dxbc.h
+index 47eaedd..0a1ee11 100644
+--- a/src/gpu/xenos/format/dxbc.h
++++ b/src/gpu/xenos/format/dxbc.h
+@@ -1264,6 +1264,7 @@ enum class Opcode : u8 {
+   kRSq = 68,
+   kSampleL = 72,
+   kSampleD = 73,
++  kSampleB = 74,
+   kSqRt = 75,
+   kSwitch = 76,
+   kSinCos = 77,
+@@ -1696,6 +1697,32 @@ class Assembler {
+     ++stat_.instruction_count;
+     ++stat_.texture_normal_instruction_count;
+   }
++  /** Emits a sample with implicit derivatives and a bias added to the level of detail. */
++  void OpSampleB(const Dest& dest, const Src& address, u32 address_components, const Src& resource,
++                 const Src& sampler, const Src& lod_bias, i32 aoffimmi_u = 0, i32 aoffimmi_v = 0,
++                 i32 aoffimmi_w = 0) {
++    u32 dest_write_mask = dest.GetMask();
++    u32 sample_controls = 0;
++    if (aoffimmi_u || aoffimmi_v || aoffimmi_w) {
++      sample_controls = SampleControlsExtendedOpcodeToken(aoffimmi_u, aoffimmi_v, aoffimmi_w);
++    }
++    u32 address_mask = (1 << address_components) - 1;
++    u32 operands_length = dest.GetLength() + address.GetLength(address_mask) +
++                          resource.GetLength(dest_write_mask, true) + sampler.GetLength(0b0000) +
++                          lod_bias.GetLength(0b0000);
++    code_.reserve(code_.size() + 1 + (sample_controls ? 1 : 0) + operands_length);
++    code_.push_back(OpcodeToken(Opcode::kSampleB, operands_length, false, sample_controls ? 1 : 0));
++    if (sample_controls) {
++      code_.push_back(sample_controls);
++    }
++    dest.Write(code_);
++    address.Write(code_, false, address_mask);
++    resource.Write(code_, false, dest_write_mask, true);
++    sampler.Write(code_, false, 0b0000);
++    lod_bias.Write(code_, false, 0b0000);
++    ++stat_.instruction_count;
++    ++stat_.texture_bias_instructions;
++  }
+   /** Emits a sample with explicit derivatives, which have as many components as the address. */
+   void OpSampleD(const Dest& dest, const Src& address, u32 address_components, const Src& resource,
+                  const Src& sampler, const Src& x_derivatives, const Src& y_derivatives,
+diff --git a/src/gpu/xenos/pipeline/shader/dxbc_translator_fetch.cpp b/src/gpu/xenos/pipeline/shader/dxbc_translator_fetch.cpp
+index 331a9a8..07609d4 100644
+--- a/src/gpu/xenos/pipeline/shader/dxbc_translator_fetch.cpp
++++ b/src/gpu/xenos/pipeline/shader/dxbc_translator_fetch.cpp
+@@ -1172,6 +1172,14 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
+       u32 grad_component_count = 0;
+       u32 grad_h_lod_temp = UINT32_MAX;
+       u32 grad_v_temp = UINT32_MAX;
++      // From time to time, the NVIDIA driver runs versions of the shaders that measure the values they
++      // use. In those, sampling a cube map with explicit gradients returns wrong colors in the first
++      // pixel of each 2x2 quad (Turing, 621.47). Implicit gradients with a bias do the same thing and
++      // are not affected.
++      bool sample_cube_biased = instr.dimension == xenos::FetchOpDimension::kCube &&
++                                instr.attributes.mip_filter != xenos::TextureFilter::kBaseMap &&
++                                use_computed_lod && !instr.attributes.use_register_gradients &&
++                                vendor_id_ == gpu::GraphicsProvider::GPUVendorID::kNvidia;
+       if (instr.attributes.mip_filter != xenos::TextureFilter::kBaseMap) {
+         grad_h_lod_temp = PushSystemTemp();
+         lod_src = dxbc::Src::R(grad_h_lod_temp, dxbc::Src::kWWWW);
+@@ -1195,7 +1203,7 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
+             a_.OpMul(lod_dest, lod_src, dxbc::Src::LF(1.0f / 32.0f));
+           }
+         }
+-        if (use_computed_lod) {
++        if (use_computed_lod && !sample_cube_biased) {
+           grad_v_temp = PushSystemTemp();
+           switch (instr.dimension) {
+             case xenos::FetchOpDimension::k1D:
+@@ -1515,6 +1523,9 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
+                            dxbc::Src::R(coord_and_sampler_temp), 3, srv_unsigned, sampler,
+                            dxbc::Src::R(grad_h_lod_temp), dxbc::Src::R(grad_v_temp),
+                            srv_grad_component_count);
++            } else if (sample_cube_biased) {
++              a_.OpSampleB(dxbc::Dest::R(layer_value_temp, used_result_nonzero_components),
++                           dxbc::Src::R(coord_and_sampler_temp), 3, srv_unsigned, sampler, lod_src);
+             } else {
+               a_.OpSampleL(dxbc::Dest::R(layer_value_temp, used_result_nonzero_components),
+                            dxbc::Src::R(coord_and_sampler_temp), 3, srv_unsigned, sampler, lod_src);
+@@ -1543,6 +1554,9 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
+                            dxbc::Src::R(coord_and_sampler_temp), 3, srv_signed, sampler,
+                            dxbc::Src::R(grad_h_lod_temp), dxbc::Src::R(grad_v_temp),
+                            srv_grad_component_count);
++            } else if (sample_cube_biased) {
++              a_.OpSampleB(dxbc::Dest::R(signed_temp, used_result_nonzero_components),
++                           dxbc::Src::R(coord_and_sampler_temp), 3, srv_signed, sampler, lod_src);
+             } else {
+               a_.OpSampleL(dxbc::Dest::R(signed_temp, used_result_nonzero_components),
+                            dxbc::Src::R(coord_and_sampler_temp), 3, srv_signed, sampler, lod_src);
+diff --git a/src/gpu/xenos/pipeline/shader/dxbc_translator_memexport.cpp b/src/gpu/xenos/pipeline/shader/dxbc_translator_memexport.cpp
+index c0eff72..7e10366 100644
+--- a/src/gpu/xenos/pipeline/shader/dxbc_translator_memexport.cpp
++++ b/src/gpu/xenos/pipeline/shader/dxbc_translator_memexport.cpp
+@@ -161,8 +161,9 @@ void DXBCShaderTranslator::ExportToMemory(u8 export_em) {
+         while (rex::bit_scan_forward(em_remaining, &em_index)) {
+           em_remaining &= ~(static_cast<u8>(1) << em_index);
+           u32 em = system_temps_memexport_data_[em_index];
+-          a_.OpBFI(dxbc::Dest::R(em, components), dxbc::Src::LU(31), dxbc::Src::LU(0),
+-                   dxbc::Src::LF(0.5f), dxbc::Src::R(em));
++          // The rounding bias is 0.5 with the sign of the value.
++          a_.OpBFI(dxbc::Dest::R(round_bias_temp, components), dxbc::Src::LU(31),
++                   dxbc::Src::LU(0), dxbc::Src::LF(0.5f), dxbc::Src::R(em));
+           a_.OpAdd(dxbc::Dest::R(em, components), dxbc::Src::R(em), dxbc::Src::R(round_bias_temp));
+           a_.OpFToI(dxbc::Dest::R(em, components), dxbc::Src::R(em));
+         }
+@@ -362,8 +363,9 @@ void DXBCShaderTranslator::ExportToMemory(u8 export_em) {
+         while (rex::bit_scan_forward(em_remaining, &em_index)) {
+           em_remaining &= ~(static_cast<u8>(1) << em_index);
+           u32 em = system_temps_memexport_data_[em_index];
+-          a_.OpBFI(dxbc::Dest::R(em), dxbc::Src::LU(31), dxbc::Src::LU(0), dxbc::Src::LF(0.5f),
+-                   dxbc::Src::R(em));
++          // The rounding bias is 0.5 with the sign of the value.
++          a_.OpBFI(dxbc::Dest::R(round_bias_temp), dxbc::Src::LU(31), dxbc::Src::LU(0),
++                   dxbc::Src::LF(0.5f), dxbc::Src::R(em));
+           a_.OpAdd(dxbc::Dest::R(em), dxbc::Src::R(em), dxbc::Src::R(round_bias_temp));
+           a_.OpFToI(dxbc::Dest::R(em), dxbc::Src::R(em));
+         }
+diff --git a/src/gpu/xenos/pipeline/shader/translator.cpp b/src/gpu/xenos/pipeline/shader/translator.cpp
+index e73d4c8..96475b4 100644
+--- a/src/gpu/xenos/pipeline/shader/translator.cpp
++++ b/src/gpu/xenos/pipeline/shader/translator.cpp
+@@ -12,6 +12,7 @@
+ #include <algorithm>
+ #include <cstdarg>
+ #include <cstring>
++#include <cstdlib>
+ #include <set>
+ #include <string>
+ #include <utility>
+@@ -395,6 +396,29 @@ void Shader::GatherVertexFetchInformation(const VertexFetchInstruction& op,
+   }
+ 
+   attrib->fetch_instr = fetch_instr;
++
++  // HOBBIT diagnostic: REX_DIAG_CONSTS=1 logs each distinct vertex fetch format once.
++  {
++    static const bool diag = [] {
++      char* v = nullptr;
++      size_t n = 0;
++      bool r = _dupenv_s(&v, &n, "REX_DIAG_CONSTS") == 0 && v != nullptr;
++      std::free(v);
++      return r;
++    }();
++    if (diag) {
++      static std::set<u64> seen;
++      const auto& a = fetch_instr.attributes;
++      u64 key = u64(a.data_format) | (u64(a.is_signed) << 8) | (u64(a.is_integer) << 9) |
++                (u64(a.signed_rf_mode) << 10) | (u64(u32(a.exp_adjust) & 0x3F) << 12) |
++                (u64(a.prefetch_count) << 20) | (u64(fetch_instr.is_mini_fetch) << 28);
++      if (seen.insert(key).second) {
++        REXGPU_WARN("DIAG vfetch fmt {} signed {} int {} rf {} exp {} off {} stride {} mini {}",
++                    u32(a.data_format), a.is_signed, a.is_integer, u32(a.signed_rf_mode),
++                    a.exp_adjust, a.offset, a.stride, fetch_instr.is_mini_fetch);
++      }
++    }
++  }
+ }
+ 
+ void Shader::GatherTextureFetchInformation(const TextureFetchInstruction& op,
+diff --git a/src/gpu/xenos/shared_memory.cpp b/src/gpu/xenos/shared_memory.cpp
+index 480c0c6..2a51610 100644
+--- a/src/gpu/xenos/shared_memory.cpp
++++ b/src/gpu/xenos/shared_memory.cpp
+@@ -275,6 +275,7 @@ void SharedMemory::RangeWrittenByGPU(u32 start, u32 length) {
+   FireWatches(page_first, page_last, true);
+ 
+   MarkRangeValid(start, length, true);
++  MarkPagesUsed(start, length);
+ }
+ 
+ bool SharedMemory::IsRangeValid(const ScopeGuard&, u32 start, u32 length) const {
+@@ -387,6 +388,44 @@ void SharedMemory::UnlinkWatchRange(WatchRange* range) {
+   watch_range_first_free_ = range;
+ }
+ 
++void SharedMemory::ResetPagesUsed() {
++  if (early_uploads_) {
++    pages_used_.assign(((kBufferSize >> page_size_log2_) + 63) >> 6, 0);
++  }
++}
++
++void SharedMemory::MarkPagesUsed(u32 start, u32 length) {
++  if (!early_uploads_ || pages_used_.empty()) {
++    return;
++  }
++  const u32 page_first = start >> page_size_log2_;
++  const u32 page_last = (start + (length - 1)) >> page_size_log2_;
++  const u64 first_mask = UINT64_MAX << (page_first & 63);
++  const u64 last_mask = UINT64_MAX >> (63 - (page_last & 63));
++  const u32 block_first = page_first >> 6, block_last = page_last >> 6;
++  if (block_first == block_last) {
++    pages_used_[block_first] |= first_mask & last_mask;
++    return;
++  }
++  pages_used_[block_first] |= first_mask;
++  for (u32 i = block_first + 1; i < block_last; ++i) {
++    pages_used_[i] = UINT64_MAX;
++  }
++  pages_used_[block_last] |= last_mask;
++}
++
++bool SharedMemory::AreAnyPagesUsed(u32 page_first, u32 page_count) const {
++  if (pages_used_.empty()) {
++    return true;
++  }
++  for (u32 page = page_first; page < page_first + page_count; ++page) {
++    if (pages_used_[page >> 6] & (static_cast<u64>(1) << (page & 63))) {
++      return true;
++    }
++  }
++  return false;
++}
++
+ bool SharedMemory::RequestRanges(const std::pair<u32, u32>* ranges, size_t count) {
+   if (ranges == nullptr || !count) {
+     return true;
+@@ -426,6 +465,11 @@ bool SharedMemory::RequestRanges(const std::pair<u32, u32>* ranges, size_t count
+     }
+   }
+   if (all_valid) {
++    for (size_t i = 0; i < count; ++i) {
++      if (ranges[i].second) {
++        MarkPagesUsed(ranges[i].first, ranges[i].second);
++      }
++    }
+     return true;
+   }
+ 
+@@ -529,7 +573,13 @@ bool SharedMemory::UploadMergedRanges(const std::pair<u32, u32>* merged, size_t
+   REX_PROFILE_PLOT("gpu/shared_memory/request_ranges_upload_count",
+                    static_cast<u32>(upload_ranges_.size()));
+ 
++  auto mark_used = [&] {
++    for (size_t i = 0; i < merged_count; ++i) {
++      MarkPagesUsed(merged[i].first, merged[i].second);
++    }
++  };
+   if (upload_ranges_.empty()) {
++    mark_used();
+     return true;
+   }
+ 
+@@ -542,7 +592,21 @@ bool SharedMemory::UploadMergedRanges(const std::pair<u32, u32>* merged, size_t
+   REX_PERF_ADD("shared_memory_upload_ranges", static_cast<i64>(upload_ranges_.size()));
+ #endif
+ 
+-  return UploadRanges(upload_ranges_);
++  if (early_uploads_) {
++    early_upload_ranges_.clear();
++    std::erase_if(upload_ranges_, [this](const std::pair<u32, u32>& range) {
++      if (AreAnyPagesUsed(range.first, range.second)) {
++        return false;
++      }
++      early_upload_ranges_.push_back(range);
++      return true;
++    });
++    mark_used();
++    if (!early_upload_ranges_.empty() && !UploadRanges(early_upload_ranges_, true)) {
++      return false;
++    }
++  }
++  return UploadRanges(upload_ranges_, false);
+ }
+ 
+ bool SharedMemory::RequestRange(u32 start, u32 length) {
+@@ -559,6 +623,7 @@ bool SharedMemory::RequestRange(u32 start, u32 length) {
+     return false;
+   }
+   if (AreAllPagesValidUnlocked(start, length)) {
++    MarkPagesUsed(start, length);
+     return true;
+   }
+   const std::pair<u32, u32> range(start, length);
+diff --git a/src/gpu/xenos/shared_memory.h b/src/gpu/xenos/shared_memory.h
+index dd15309..254df91 100644
+--- a/src/gpu/xenos/shared_memory.h
++++ b/src/gpu/xenos/shared_memory.h
+@@ -95,6 +95,15 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
+   bool RequestRanges(const std::pair<u32, u32>* ranges, size_t count);
+   bool RequestRange(u32 start, u32 length);
+ 
++  /** Makes uploads of pages the submission has not used go before it. GPU thread only. */
++  void SetEarlyUploads(bool early) { early_uploads_ = early; }
++
++  /**
++   * Forgets which pages the submission uses. Runs when a submission opens. Afterwards every range
++   * has to be requested again before the GPU reads it.
++   */
++  void ResetPagesUsed();
++
+   /**
+    * Marks the range as modified by the CPU and invalidates GPU written pages inside it. Unless
+    * exact_range or exact write invalidation is set, the range widens to the nearest GPU written
+@@ -172,8 +181,10 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
+    * ranges are page granular and sorted by address.
+    *
+    * @param upload_page_ranges The page ranges as start and count pairs.
++   * @param early True to copy before the submission: nothing in it has used these pages.
+    */
+-  virtual bool UploadRanges(const std::vector<std::pair<u32, u32>>& upload_page_ranges) = 0;
++  virtual bool UploadRanges(const std::vector<std::pair<u32, u32>>& upload_page_ranges,
++                            bool early) = 0;
+ 
+  private:
+   IPhysicalMemory& physical_memory_;
+@@ -203,6 +214,15 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
+    */
+   bool UploadMergedRanges(const std::pair<u32, u32>* merged, size_t merged_count,
+                           size_t request_count);
++  /** Notes that the submission reads or writes a range, not empty and in bounds. */
++  void MarkPagesUsed(u32 start, u32 length);
++  bool AreAnyPagesUsed(u32 page_first, u32 page_count) const;
++
++  bool early_uploads_ = false;
++  /** Pages the open submission reads or writes. Used only on the GPU thread. */
++  std::vector<u64> pages_used_;
++  std::vector<std::pair<u32, u32>> early_upload_ranges_;
++
+   u32 host_gpu_memory_sparse_granularity_log2_ = UINT32_MAX;
+   std::vector<u64> host_gpu_memory_sparse_allocated_;
+   u32 host_gpu_memory_sparse_allocations_ = 0;
+diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+index 65ec434..2151ce0 100644
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -567,6 +567,7 @@ VulkanCommandProcessor::VulkanCommandProcessor(VulkanXenosGraphicsDriver* graphi
+                                                IGuestInterrupts& interrupts)
+     : CommandProcessor(graphics_system, info, memory, watch, interrupts),
+       deferred_command_buffer_(*this),
++      early_command_buffer_(*this),
+       transient_descriptor_allocator_uniform_buffer_(
+           static_cast<const gpu::vulkan::VulkanProvider*>(graphics_system->GetProvider())
+               ->GetVulkanDevice(),
+@@ -4222,6 +4223,9 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
+ 
+   bool is_scaled = texture_cache_->IsDrawResolutionScaled();
+   u64 resolve_key = BuildReadbackResolveKey(written_address, written_length);
++  if (SkipReadbackOfRepeatedResolve(readback_mode, resolve_key, frame_current_)) {
++    return true;
++  }
+   ReadbackBuffer& readback = readback_buffers_[resolve_key];
+   readback.last_used_frame = frame_current_;
+   u32 write_index = readback.current_index;
+@@ -4955,6 +4959,15 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
+     // The deferred command buffer submits to the real one at the end, after async pipelines finish.
+     deferred_command_buffer_.Reset();
+ 
++    // Requested ranges have to be seen again by a submission, see SharedMemory::ResetPagesUsed.
++    early_command_buffer_.Reset();
++    early_commands_used_ = false;
++    if (shared_memory_) {
++      shared_memory_->ResetPagesUsed();
++    }
++    vertex_buffers_in_sync_[0] = 0;
++    vertex_buffers_in_sync_[1] = 0;
++
+     dynamic_viewport_update_needed_ = true;
+     dynamic_scissor_update_needed_ = true;
+     dynamic_depth_bias_update_needed_ = true;
+@@ -5210,6 +5223,23 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+                               gpu_timestamp_pool_, 2 * timestamp_slot);
+     }
+ #endif
++    if (early_commands_used_) {
++      // After all earlier submissions' use of the memory, and before all of this one's.
++      VkMemoryBarrier barrier;
++      barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
++      barrier.pNext = nullptr;
++      barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
++      barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
++      dfn.vkCmdPipelineBarrier(command_buffer.buffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
++                               VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &barrier, 0, nullptr, 0,
++                               nullptr);
++      early_command_buffer_.Execute(command_buffer.buffer);
++      barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
++      barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
++      dfn.vkCmdPipelineBarrier(command_buffer.buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
++                               VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &barrier, 0, nullptr, 0,
++                               nullptr);
++    }
+     deferred_command_buffer_.Execute(command_buffer.buffer);
+ #ifdef REXGLUE_ENABLE_PERF_COUNTERS
+     if (timestamp_slot != GPUTimestampRing::kNoSlot) {
+diff --git a/src/gpu/xenos/vulkan/command_processor.h b/src/gpu/xenos/vulkan/command_processor.h
+index bfecd5c..cc8ac98 100644
+--- a/src/gpu/xenos/vulkan/command_processor.h
++++ b/src/gpu/xenos/vulkan/command_processor.h
+@@ -147,6 +147,11 @@ class VulkanCommandProcessor : public CommandProcessor {
+                           std::vector<u32>& spirv_out, std::string& error_out) const;
+ 
+   /** Returns the deferred drawing command list for the open submission. */
++  /** Runs before the submission's other commands. Only for uploads to the shared memory buffer. */
++  DeferredCommandBuffer& GetEarlyCommandBuffer() {
++    early_commands_used_ = true;
++    return early_command_buffer_;
++  }
+   DeferredCommandBuffer& GetDeferredCommandBuffer() {
+     REX_ASSERT(submission_open_);
+     return deferred_command_buffer_;
+@@ -565,6 +570,8 @@ class VulkanCommandProcessor : public CommandProcessor {
+   std::vector<CommandBuffer> command_buffers_writable_;
+   std::deque<std::pair<u64, CommandBuffer>> command_buffers_submitted_;
+   DeferredCommandBuffer deferred_command_buffer_;
++  DeferredCommandBuffer early_command_buffer_;
++  bool early_commands_used_ = false;
+ 
+   std::vector<VkSparseMemoryBind> sparse_memory_binds_;
+   std::vector<SparseBufferBind> sparse_buffer_binds_;
+diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+index bfab660..74f66a3 100644
+--- a/src/gpu/xenos/vulkan/pipeline_cache.cpp
++++ b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+@@ -293,7 +293,9 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
+   }
+ 
+   auto shader_storage_file_path =
+-      shader_storage_shareable_root / std::format("{:08X}.xsh", title_id);
++      // Not the D3D12 backend's {title}.xsh: the two use different header versions, so sharing one
++      // file made each backend reset the other's shaders and leave its pipelines unbuildable.
++      shader_storage_shareable_root / std::format("{:08X}.vk.xsh", title_id);
+   storage_.shader_file_path = shader_storage_file_path;
+   if (!platform::OpenStorageFile(storage_.shader_file, shader_storage_file_path)) {
+     REXGPU_ERROR(
+diff --git a/src/gpu/xenos/vulkan/shared_memory.cpp b/src/gpu/xenos/vulkan/shared_memory.cpp
+index 070c6a4..d91d244 100644
+--- a/src/gpu/xenos/vulkan/shared_memory.cpp
++++ b/src/gpu/xenos/vulkan/shared_memory.cpp
+@@ -40,6 +40,7 @@ VulkanSharedMemory::~VulkanSharedMemory() {
+ 
+ bool VulkanSharedMemory::Initialize() {
+   SetExactWriteInvalidation(command_processor_.GetXenosSettings().exact_write_invalidation.Get());
++  SetEarlyUploads(command_processor_.GetXenosSettings().early_uploads.Get());
+   InitializeCommon();
+ 
+   const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
+@@ -254,19 +255,23 @@ bool VulkanSharedMemory::AllocateSparseHostGPUMemoryRange(u32 offset_allocations
+   return true;
+ }
+ 
+-bool VulkanSharedMemory::UploadRanges(const std::vector<std::pair<u32, u32>>& upload_page_ranges) {
++bool VulkanSharedMemory::UploadRanges(const std::vector<std::pair<u32, u32>>& upload_page_ranges,
++                                      bool early) {
+   REX_PROFILE_SCOPE("gpu");
+   if (upload_page_ranges.empty()) {
+     return true;
+   }
+   // The ranges are sorted, so front and back bound the barrier.
+-  Use(Usage::kTransferDestination,
++  if (!early) {
++    Use(Usage::kTransferDestination,
+       std::make_pair(upload_page_ranges.front().first << GetPageSizeLog2(),
+                      (upload_page_ranges.back().first + upload_page_ranges.back().second -
+                       upload_page_ranges.front().first)
+                          << GetPageSizeLog2()));
+-  command_processor_.SubmitBarriers(true);
+-  DeferredCommandBuffer& command_buffer = command_processor_.GetDeferredCommandBuffer();
++    command_processor_.SubmitBarriers(true);
++  }
++  DeferredCommandBuffer& command_buffer = early ? command_processor_.GetEarlyCommandBuffer()
++                                                : command_processor_.GetDeferredCommandBuffer();
+   u64 submission_current = command_processor_.GetCurrentSubmission();
+   bool successful = true;
+   upload_regions_.clear();
+diff --git a/src/gpu/xenos/vulkan/shared_memory.h b/src/gpu/xenos/vulkan/shared_memory.h
+index e3040bf..249813f 100644
+--- a/src/gpu/xenos/vulkan/shared_memory.h
++++ b/src/gpu/xenos/vulkan/shared_memory.h
+@@ -56,7 +56,8 @@ class VulkanSharedMemory : public SharedMemory {
+  protected:
+   bool AllocateSparseHostGPUMemoryRange(u32 offset_allocations, u32 length_allocations) override;
+ 
+-  bool UploadRanges(const std::vector<std::pair<u32, u32>>& upload_page_ranges) override;
++  bool UploadRanges(const std::vector<std::pair<u32, u32>>& upload_page_ranges,
++                    bool early) override;
+ 
+  private:
+   void GetUsageMasks(Usage usage, VkPipelineStageFlags& stage_mask,
+diff --git a/src/gpu/xenos/xenos_settings.h b/src/gpu/xenos/xenos_settings.h
+index 6296a1a..3a117c2 100644
+--- a/src/gpu/xenos/xenos_settings.h
++++ b/src/gpu/xenos/xenos_settings.h
+@@ -32,7 +32,7 @@ class XenosSettings : public SettingOwner {
+   REX_SETTING(bool, present_allow_overscan_cutoff, false, "Allow cutting off overscan");
+   REX_SETTING(std::string, readback_resolve, "none",
+               "Controls CPU readback of render to texture resolve results",
+-              Allowed("none", "fast", "some", "full"));
++              Allowed("none", "fast", "some", "full", "once"));
+   REX_SETTING(bool, readback_memexport, true,
+               "Enable CPU readback of shader memexport writes. Keeps guest memory coherent and "
+               "adds GPU and CPU sync cost");
+@@ -78,6 +78,10 @@ class XenosSettings : public SettingOwner {
+   REX_SETTING(bool, clear_memory_page_state, true,
+               "Refresh the page valid state from GPU written memory at frame end. Turning it off "
+               "lowers CPU cost but may break memory coherency");
++  REX_SETTING(bool, early_uploads, false,
++              "Copy memory the current submission has not used yet to the GPU before the submission "
++              "instead of between its draws. Fewer interrupted render passes and GPU waits",
++              kRequiresRestart);
+   REX_SETTING(bool, exact_write_invalidation, false,
+               "Invalidate only the pages a CPU write touches instead of up to 64 pages around it. "
+               "Fewer texture reloads, more write faults",
+@@ -86,9 +90,12 @@ class XenosSettings : public SettingOwner {
+   REX_SETTING(bool, readback_resolve_half_pixel_offset, false,
+               "When draw resolution scaling is active, sample from the center of each scaled block "
+               "during resolve readback downscale");
+-  REX_SETTING(bool, readback_memexport_fast, true,
+-              "Use fast double buffered memexport readback when possible, with automatic fallback "
+-              "to full synchronous readback");
++  // Off by default: the double-buffered path copies the PREVIOUS memexport result into guest
++  // memory, so a title that reads what a GPU copy just wrote gets stale data. LEGO The Hobbit
++  // copies data with a memexport shader and its camera and dynamic meshes broke with it on.
++  REX_SETTING(bool, readback_memexport_fast, false,
++              "Use fast double buffered memexport readback (the CPU sees the previous result), "
++              "with automatic fallback to full synchronous readback");
+   REX_SETTING(
+       bool, async_shader_compilation, true,
+       "Compile shaders and create pipelines asynchronously in background threads. This reduces "
+diff --git a/src/hid/input_system.cpp b/src/hid/input_system.cpp
+index 7619cf3..d0b491b 100644
+--- a/src/hid/input_system.cpp
++++ b/src/hid/input_system.cpp
+@@ -1,7 +1,12 @@
++#pragma clang diagnostic ignored "-Wdeprecated-declarations"  // getenv, fopen: for the test hook
++
+ #include "hid/input_system.h"
+ 
+ #include <algorithm>
++#include <chrono>
+ #include <cmath>
++#include <cstdio>
++#include <cstdlib>
+ #include <utility>
+ 
+ #include <rex/chrono.h>
+@@ -30,6 +35,33 @@ u32 ButtonBit(MouseButton button) {
+   return 1u << static_cast<u32>(button);
+ }
+ 
++// Test hook: with REX_TEST_PAD_FILE set, user 0 also gets the state in that file, one line of
++// "<buttons hex> <left x> <left y> <right x> <right y> <left trigger> <right trigger>".
++void MergeTestPad(rex::hid::PadState& state) {
++  static const char* const path = std::getenv("REX_TEST_PAD_FILE");
++  if (!path) {
++    return;
++  }
++  static rex::hid::PadState pad;
++  static std::chrono::steady_clock::time_point next;
++  const auto now = std::chrono::steady_clock::now();
++  if (now >= next) {
++    next = now + std::chrono::milliseconds(8);
++    if (std::FILE* file = std::fopen(path, "r")) {
++      unsigned buttons = 0;
++      int v[6] = {};
++      if (std::fscanf(file, "%x %d %d %d %d %d %d", &buttons, &v[0], &v[1], &v[2], &v[3], &v[4],
++                      &v[5]) == 7) {
++        pad = {static_cast<u16>(buttons), static_cast<u8>(v[4]),  static_cast<u8>(v[5]),
++               static_cast<i16>(v[0]),    static_cast<i16>(v[1]), static_cast<i16>(v[2]),
++               static_cast<i16>(v[3])};
++      }
++      std::fclose(file);
++    }
++  }
++  detail::MergeInto(state, pad);
++}
++
+ struct Listener {
+   MoveOnlyFunction<void(u32, bool)> fn;
+   std::recursive_mutex call;
+@@ -81,6 +113,8 @@ struct InputSystem::State {
+   std::array<rex::hid::PadState, detail::kMaxUsers> last_state{};
+   std::array<u64, detail::kMaxUsers> last_signature{};
+   std::atomic<i32> ui_blocks{0};
++  /** Users, by bit, whose held buttons the title does not get until they are let go. */
++  std::atomic<u32> consume_held{0};
+ 
+   std::atomic<bool> focused{true};
+   std::atomic<bool> captured{true};
+@@ -262,6 +296,9 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user) {
+   if (!any) {
+     return std::unexpected(NotFound("no device answers for the user"));
+   }
++  if (user == 0) {
++    MergeTestPad(merged);
++  }
+   if (!owner.GetSettings().guide_button.Get()) {
+     merged.buttons = static_cast<u16>(merged.buttons & ~rex::hid::kPadGuide);
+   }
+@@ -278,7 +315,10 @@ Result<InputSystem::PadReading> InputSystem::State::ReadUserLocked(u32 user) {
+   rex::hid::PadState state = *raw;
+   if (ui_blocks.load() > 0) {
+     state = {};
+-  } else if (consumed[user] != 0) {
++  } else {
++    if ((consume_held.fetch_and(~(1u << user)) & (1u << user)) != 0) {
++      consumed[user] |= state.buttons;
++    }
+     consumed[user] &= state.buttons;
+     state.buttons = static_cast<u16>(state.buttons & ~consumed[user]);
+   }
+@@ -602,22 +642,30 @@ void InputSystem::AcquireUIBlock() {
+   state_->NotifyPointerListener();
+ }
+ 
+-void InputSystem::ReleaseUIBlock() {
++PadState InputSystem::GetUIState() {
+   State& state = *state_;
+   std::vector<ConnectionEvent> events;
++  PadState merged;
+   {
+     std::lock_guard lock(state.mutex);
+     if (state.started) {
+       state.RefreshDevicesLocked(events);
+       for (u32 user = 0; user < detail::kMaxUsers; ++user) {
+         if (auto raw = state.ReadRawLocked(user)) {
+-          state.consumed[user] |= raw->buttons;
++          detail::MergeInto(merged, *raw);
+         }
+       }
+     }
+-    state.ui_blocks.fetch_sub(1);
+   }
+   state.Fire(events);
++  return merged;
++}
++
++void InputSystem::ReleaseUIBlock() {
++  State& state = *state_;
++  // Without the lock: this runs on the UI thread, which a reader holding the lock can wait for.
++  state.consume_held.store((1u << detail::kMaxUsers) - 1);
++  state.ui_blocks.fetch_sub(1);
+   state.NotifyPointerListener();
+ }
+ 
+diff --git a/src/hid/input_system.h b/src/hid/input_system.h
+index 0ea2320..d4c9bac 100644
+--- a/src/hid/input_system.h
++++ b/src/hid/input_system.h
+@@ -43,6 +43,7 @@ class InputSystem final : public rex::hid::IInputSystem {
+       MoveOnlyFunction<void(u32 user, bool connected)> fn) override;
+   void AcquireUIBlock() override;
+   void ReleaseUIBlock() override;
++  [[nodiscard]] PadState GetUIState() override;
+   bool IsKeyDown(VirtualKey key) const override;
+   bool IsAnyKeyDown() const override;
+   KeyModifiers GetModifiers() const override;
+diff --git a/src/kernel/xam/xam_forwards.cpp b/src/kernel/xam/xam_forwards.cpp
+index a698da5..b7e9428 100644
+--- a/src/kernel/xam/xam_forwards.cpp
++++ b/src/kernel/xam/xam_forwards.cpp
+@@ -24,6 +24,14 @@ REX_XAM_FORWARD(__imp__GetFileAttributesA)
+ REX_XAM_FORWARD(__imp__GetFileAttributesExA)
+ REX_XAM_FORWARD(__imp__GetFileSize)
+ REX_XAM_FORWARD(__imp__GetFileSizeEx)
++REX_XAM_FORWARD(__imp__NetDll_XNetCreateKey)
++REX_XAM_FORWARD(__imp__NetDll_XNetRegisterKey)
++REX_XAM_FORWARD(__imp__NetDll_XNetUnregisterKey)
++REX_XAM_FORWARD(__imp__NetDll_XNetUnregisterInAddr)
++REX_XAM_FORWARD(__imp__NetDll_XNetConnect)
++REX_XAM_FORWARD(__imp__NetDll_XNetGetConnectStatus)
++REX_XAM_FORWARD(__imp__XNetLogonGetMachineID)
++REX_XAM_FORWARD(__imp__XNetLogonGetTitleID)
+ REX_XAM_FORWARD(__imp__NetDll_WSACancelOverlappedIO)
+ REX_XAM_FORWARD(__imp__NetDll_WSACleanup)
+ REX_XAM_FORWARD(__imp__NetDll_WSACloseEvent)
+@@ -182,8 +190,11 @@ REX_XAM_FORWARD(__imp__XamSessionRefObjByHandle)
+ REX_XAM_FORWARD(__imp__XamShowCommunitySessionsUI)
+ REX_XAM_FORWARD(__imp__XamShowDeviceSelectorUI)
+ REX_XAM_FORWARD(__imp__XamShowDirtyDiscErrorUI)
++REX_XAM_FORWARD(__imp__XamShowFriendsUI)
++REX_XAM_FORWARD(__imp__XamShowGameInviteUI)
+ REX_XAM_FORWARD(__imp__XamShowKeyboardUI)
+ REX_XAM_FORWARD(__imp__XamShowMessageBoxUI)
++REX_XAM_FORWARD(__imp__XamShowNuiGameInviteUI)
+ REX_XAM_FORWARD(__imp__XamShowMessageBoxUIEx)
+ REX_XAM_FORWARD(__imp__XamShowNuiTroubleshooterUI)
+ REX_XAM_FORWARD(__imp__XamShowPartyUI)
+diff --git a/src/kernel/xam/xam_stub.cpp b/src/kernel/xam/xam_stub.cpp
+index e044c21..9c11b5d 100644
+--- a/src/kernel/xam/xam_stub.cpp
++++ b/src/kernel/xam/xam_stub.cpp
+@@ -235,13 +235,11 @@ REX_EXPORT_STUB(__imp__XNetLogonGetExtendedStatus);
+ REX_EXPORT_STUB(__imp__XNetLogonGetFlowToken);
+ REX_EXPORT_STUB(__imp__XNetLogonGetLastUPnPStatus);
+ REX_EXPORT_STUB(__imp__XNetLogonGetLoggedOnUsers);
+-REX_EXPORT_STUB(__imp__XNetLogonGetMachineID);
+ REX_EXPORT_STUB(__imp__XNetLogonGetNatType);
+ REX_EXPORT_STUB(__imp__XNetLogonGetServiceInfo);
+ REX_EXPORT_STUB(__imp__XNetLogonGetServiceNetworkID);
+ REX_EXPORT_STUB(__imp__XNetLogonGetState);
+ REX_EXPORT_STUB(__imp__XNetLogonGetTicketOpt);
+-REX_EXPORT_STUB_RETURN(__imp__XNetLogonGetTitleID, 0);
+ REX_EXPORT_STUB(__imp__XNetLogonGetTitleVersion);
+ REX_EXPORT_STUB(__imp__XNetLogonGetUserPrivileges);
+ REX_EXPORT_STUB(__imp__XNetLogonInitOverrideInfo);
+@@ -1174,25 +1172,19 @@ REX_EXPORT_STUB(__imp__NetDll_XHttpSetStatusCallback);
+ REX_EXPORT_STUB(__imp__NetDll_XHttpShutdown);
+ REX_EXPORT_STUB(__imp__NetDll_XHttpStartup);
+ REX_EXPORT_STUB(__imp__NetDll_XHttpWriteData);
+-REX_EXPORT_STUB(__imp__NetDll_XNetConnect);
+-REX_EXPORT_STUB(__imp__NetDll_XNetCreateKey);
+ REX_EXPORT_STUB(__imp__NetDll_XNetDnsReverseLookup);
+ REX_EXPORT_STUB(__imp__NetDll_XNetDnsReverseRelease);
+ REX_EXPORT_STUB(__imp__NetDll_XNetGetBroadcastVersionStatus);
+-REX_EXPORT_STUB(__imp__NetDll_XNetGetConnectStatus);
+ REX_EXPORT_STUB(__imp__NetDll_XNetGetSystemLinkPort);
+ REX_EXPORT_STUB(__imp__NetDll_XNetGetXnAddrPlatform);
+ REX_EXPORT_STUB(__imp__NetDll_XNetInAddrToServer);
+ REX_EXPORT_STUB(__imp__NetDll_XNetQosGetListenStats);
+ REX_EXPORT_STUB(__imp__NetDll_XNetQosLookup);
+-REX_EXPORT_STUB(__imp__NetDll_XNetRegisterKey);
+ REX_EXPORT_STUB(__imp__NetDll_XNetReplaceKey);
+ REX_EXPORT_STUB(__imp__NetDll_XNetServerToInAddr);
+ REX_EXPORT_STUB(__imp__NetDll_XNetSetOpt);
+ REX_EXPORT_STUB(__imp__NetDll_XNetStartupEx);
+ REX_EXPORT_STUB(__imp__NetDll_XNetTsAddrToInAddr);
+-REX_EXPORT_STUB(__imp__NetDll_XNetUnregisterInAddr);
+-REX_EXPORT_STUB(__imp__NetDll_XNetUnregisterKey);
+ REX_EXPORT_STUB(__imp__NetDll_XmlDownloadContinue);
+ REX_EXPORT_STUB(__imp__NetDll_XmlDownloadGetParseTime);
+ REX_EXPORT_STUB(__imp__NetDll_XmlDownloadGetReceivedDataSize);
+@@ -1376,9 +1368,7 @@ REX_EXPORT_STUB(__imp__XamShowFitnessWarnAboutTimeUI);
+ REX_EXPORT_STUB(__imp__XamShowFofUI);
+ REX_EXPORT_STUB(__imp__XamShowForcedNameChangeUI);
+ REX_EXPORT_STUB(__imp__XamShowFriendRequestUI);
+-REX_EXPORT_STUB(__imp__XamShowFriendsUI);
+ REX_EXPORT_STUB(__imp__XamShowFriendsUIp);
+-REX_EXPORT_STUB(__imp__XamShowGameInviteUI);
+ REX_EXPORT_STUB(__imp__XamShowGameVoiceChannelUI);
+ REX_EXPORT_STUB(__imp__XamShowGamerCardUI);
+ REX_EXPORT_STUB(__imp__XamShowGamerCardUIForXUID);
+@@ -1415,7 +1405,6 @@ REX_EXPORT_STUB(__imp__XamShowNuiDeviceSelectorUI);
+ REX_EXPORT_STUB(__imp__XamShowNuiDirtyDiscErrorUI);
+ REX_EXPORT_STUB(__imp__XamShowNuiFriendRequestUI);
+ REX_EXPORT_STUB(__imp__XamShowNuiFriendsUI);
+-REX_EXPORT_STUB(__imp__XamShowNuiGameInviteUI);
+ REX_EXPORT_STUB(__imp__XamShowNuiGamerCardUIForXUID);
+ REX_EXPORT_STUB(__imp__XamShowNuiGamesUI);
+ REX_EXPORT_STUB(__imp__XamShowNuiGuideUI);
+diff --git a/src/ui/imgui_host.cpp b/src/ui/imgui_host.cpp
+index b9161c4..8bb5c8f 100644
+--- a/src/ui/imgui_host.cpp
++++ b/src/ui/imgui_host.cpp
+@@ -346,6 +346,11 @@ void ImGuiHost::Initialize() {
+   } else {
+     REXUI_WARN("Unable to load Japanese font, JP characters will be boxes");
+   }
++  // The second font, for the console's questions, which are drawn large.
++  const char* prompt_font_path = "C:\\Windows\\Fonts\\segoeui.ttf";
++  if (std::filesystem::exists(prompt_font_path, font_ec)) {
++    io.Fonts->AddFontFromFileTTF(prompt_font_path, 24.0f);
++  }
+ #endif
+ 
+   frame_time_tick_frequency_ = static_cast<f64>(rex::Clock::GetHostTickFrequency());
+@@ -358,6 +363,36 @@ void ImGuiHost::SetDisplay(u32 physical_width, u32 physical_height, f32 content_
+   content_scale_ = content_scale > 0.0f ? content_scale : 1.0f;
+ }
+ 
++void ImGuiHost::SetPad(bool on, u16 buttons) {
++  if (!on && !pad_on_) {
++    return;
++  }
++  ContextScope scope(context_);
++  ImGuiIO& io = ImGui::GetIO();
++  if (on && !pad_on_) {
++    pad_ignored_ = buttons;
++  }
++  pad_on_ = on;
++  pad_ignored_ &= buttons;
++  const u16 down = on ? static_cast<u16>(buttons & ~pad_ignored_) : u16{0};
++  if (on) {
++    io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
++    io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
++  } else {
++    io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableGamepad;
++    io.BackendFlags &= ~ImGuiBackendFlags_HasGamepad;
++  }
++  io.ConfigNavCursorVisibleAlways = on;
++  static constexpr std::pair<u16, ImGuiKey> kKeys[] = {
++      {u16{0x0001}, ImGuiKey_GamepadDpadUp},   {u16{0x0002}, ImGuiKey_GamepadDpadDown},
++      {u16{0x0004}, ImGuiKey_GamepadDpadLeft}, {u16{0x0008}, ImGuiKey_GamepadDpadRight},
++      {u16{0x1000}, ImGuiKey_GamepadFaceDown}, {u16{0x2000}, ImGuiKey_GamepadFaceRight},
++  };
++  for (const auto& [bit, key] : kKeys) {
++    io.AddKeyEvent(key, (down & bit) != 0);
++  }
++}
++
+ bool ImGuiHost::NeedsContinuousPaint() const {
+   return changed_ || std::ranges::any_of(dialogs_, [](const DialogEntry& entry) {
+            return entry.dialog->NeedsContinuousPaint();
+@@ -404,7 +439,7 @@ ImDrawData* ImGuiHost::BuildFrame() {
+ 
+   if (reset_mouse_position_after_next_frame_) {
+     reset_mouse_position_after_next_frame_ = false;
+-    io.MousePos = ImVec2(-FLT_MAX, -FLT_MAX);
++    io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+   }
+ 
+   DetachIfLastDialogRemoved();
+@@ -451,7 +486,7 @@ void ImGuiHost::HandleEvent(InputEvent& event) {
+     case Type::kWheel: {
+       ContextScope scope(context_);
+       SwitchToPhysicalMouseAndUpdateMousePosition(event);
+-      ImGui::GetIO().MouseWheel += event.scroll_y;
++      ImGui::GetIO().AddMouseWheelEvent(0.0f, event.scroll_y);
+       break;
+     }
+     default:
+@@ -490,19 +525,34 @@ void ImGuiHost::OnMouseButton(const InputEvent& e, bool is_down) {
+   if (button < 0 || button >= std::ssize(io.MouseDown)) {
+     return;
+   }
+-  if (is_down && !io.MouseDown[button]) {
+-    if (!ImGui::IsAnyMouseDown() && hooks_.set_mouse_capture) {
++  // Queued, not written to io.MouseDown: a press and release between two frames (a quick click or
++  // a touchpad tap) would otherwise never be seen. mouse_held_ tracks the buttons for the capture.
++  const u32 bit = 1u << button;
++  if (is_down && !(mouse_held_ & bit)) {
++    if (!mouse_held_ && hooks_.set_mouse_capture) {
+       hooks_.set_mouse_capture(true);
+     }
+-    io.MouseDown[button] = true;
+-  } else if (!is_down && io.MouseDown[button]) {
+-    io.MouseDown[button] = false;
+-    if (!ImGui::IsAnyMouseDown() && hooks_.set_mouse_capture) {
++    mouse_held_ |= bit;
++    io.AddMouseButtonEvent(button, true);
++  } else if (!is_down && (mouse_held_ & bit)) {
++    mouse_held_ &= ~bit;
++    io.AddMouseButtonEvent(button, false);
++    if (!mouse_held_ && hooks_.set_mouse_capture) {
+       hooks_.set_mouse_capture(false);
+     }
+   }
+ }
+ 
++void ImGuiHost::ReleaseMouseButtons() {
++  auto& io = ImGui::GetIO();
++  for (int button = 0; button < 2; ++button) {
++    if (mouse_held_ & (1u << button)) {
++      io.AddMouseButtonEvent(button, false);
++    }
++  }
++  mouse_held_ = 0;
++}
++
+ void ImGuiHost::OnTouch(TouchEvent& e) {
+   ContextScope scope(context_);
+   auto& io = ImGui::GetIO();
+@@ -510,8 +560,8 @@ void ImGuiHost::OnTouch(TouchEvent& e) {
+   u32 pointer_id = e.GetPointerID();
+   if (action == TouchEvent::Action::kDown) {
+     if (touch_pointer_id_ == TouchEvent::kPointerIDNone) {
+-      if (ImGui::IsAnyMouseDown()) {
+-        std::memset(io.MouseDown, 0, sizeof(io.MouseDown));
++      if (mouse_held_) {
++        ReleaseMouseButtons();
+         if (hooks_.set_mouse_capture) {
+           hooks_.set_mouse_capture(false);
+         }
+@@ -523,11 +573,11 @@ void ImGuiHost::OnTouch(TouchEvent& e) {
+   }
+   UpdateMousePosition(e.GetX(), e.GetY());
+   if (action == TouchEvent::Action::kUp || action == TouchEvent::Action::kCancel) {
+-    io.MouseDown[0] = false;
++    io.AddMouseButtonEvent(0, false);
+     touch_pointer_id_ = TouchEvent::kPointerIDNone;
+     reset_mouse_position_after_next_frame_ = true;
+   } else {
+-    io.MouseDown[0] = true;
++    io.AddMouseButtonEvent(0, true);
+     reset_mouse_position_after_next_frame_ = false;
+   }
+ }
+@@ -535,12 +585,13 @@ void ImGuiHost::OnTouch(TouchEvent& e) {
+ void ImGuiHost::ClearInput() {
+   ContextScope scope(context_);
+   auto& io = ImGui::GetIO();
+-  if (touch_pointer_id_ == TouchEvent::kPointerIDNone && ImGui::IsAnyMouseDown() &&
++  if (touch_pointer_id_ == TouchEvent::kPointerIDNone && mouse_held_ &&
+       hooks_.set_mouse_capture) {
+     hooks_.set_mouse_capture(false);
+   }
++  mouse_held_ = 0;
++  io.ClearInputMouse();
+   io.MousePos = ImVec2(-FLT_MAX, -FLT_MAX);
+-  std::memset(io.MouseDown, 0, sizeof(io.MouseDown));
+   io.ClearInputKeys();
+   touch_pointer_id_ = TouchEvent::kPointerIDNone;
+   reset_mouse_position_after_next_frame_ = false;
+@@ -585,16 +636,14 @@ void ImGuiHost::OnKey(InputEvent& e, bool is_down) {
+ void ImGuiHost::UpdateMousePosition(f32 x, f32 y) {
+   ContextScope scope(context_);
+   auto& io = ImGui::GetIO();
+-  io.MousePos.x = x / content_scale_;
+-  io.MousePos.y = y / content_scale_;
++  io.AddMousePosEvent(x / content_scale_, y / content_scale_);
+ }
+ 
+ void ImGuiHost::SwitchToPhysicalMouseAndUpdateMousePosition(const InputEvent& e) {
+   ContextScope scope(context_);
+   if (touch_pointer_id_ != TouchEvent::kPointerIDNone) {
+     touch_pointer_id_ = TouchEvent::kPointerIDNone;
+-    auto& io = ImGui::GetIO();
+-    std::memset(io.MouseDown, 0, sizeof(io.MouseDown));
++    ImGui::GetIO().AddMouseButtonEvent(0, false);
+   }
+   reset_mouse_position_after_next_frame_ = false;
+   UpdateMousePosition(e.x, e.y);
+diff --git a/src/ui/imgui_host.h b/src/ui/imgui_host.h
+index c7ccce9..aac8574 100644
+--- a/src/ui/imgui_host.h
++++ b/src/ui/imgui_host.h
+@@ -58,6 +58,8 @@ class ImGuiHost final {
+   void SetDialogCounter(std::atomic<u32>* counter);
+ 
+   void SetDisplay(u32 physical_width, u32 physical_height, f32 content_scale);
++  /** Lets the pads move in the dialogs. `buttons` are PadButton bits, 0 with `on` false. */
++  void SetPad(bool on, u16 buttons);
+   bool HandleEvent(UIEvent& event);
+   void HandleEvent(InputEvent& event);
+   ImDrawData* BuildFrame();
+@@ -69,6 +71,7 @@ class ImGuiHost final {
+   void OnKey(InputEvent& e, bool is_down);
+   void OnKeyChar(InputEvent& e);
+   void OnMouseButton(const InputEvent& e, bool is_down);
++  void ReleaseMouseButtons();
+   void OnTouch(TouchEvent& e);
+   void UpdateMousePosition(f32 x, f32 y);
+   void SwitchToPhysicalMouseAndUpdateMousePosition(const InputEvent& e);
+@@ -96,8 +99,13 @@ class ImGuiHost final {
+   size_t dialog_loop_next_index_ = SIZE_MAX;
+   u32 touch_pointer_id_ = TouchEvent::kPointerIDNone;
+   bool reset_mouse_position_after_next_frame_ = false;
++  /** Mouse buttons held, bit per ImGui button; io.MouseDown lags the queued events. */
++  u32 mouse_held_ = 0;
+   bool text_input_active_ = false;
+   bool changed_ = false;
++  bool pad_on_ = false;
++  /** Buttons held since before the pads were turned on. */
++  u16 pad_ignored_ = 0;
+   u32 display_width_ = 0;
+   u32 display_height_ = 0;
+   f32 content_scale_ = 1.0f;
+diff --git a/src/ui/prompt.cpp b/src/ui/prompt.cpp
+index 079513a..835dd27 100644
+--- a/src/ui/prompt.cpp
++++ b/src/ui/prompt.cpp
+@@ -1,5 +1,6 @@
+ #include "ui/prompt.h"
+ 
++#include <algorithm>
+ #include <format>
+ 
+ #include <imgui.h>
+@@ -52,11 +53,16 @@ std::string PromptDialog::GetText() const {
+ }
+ 
+ void PromptDialog::DrawButtons() {
++  // A list goes down, a question's answers stand next to each other.
++  const bool list = buttons_.size() > 3;
++  const float space = ImGui::GetStyle().ItemSpacing.x;
++  const float columns = list ? 1.0f : static_cast<float>(buttons_.size());
++  const ImVec2 size((ImGui::GetContentRegionAvail().x - space * (columns - 1)) / columns, 0);
+   for (size_t index = 0; index < buttons_.size(); ++index) {
+-    if (index != 0) {
++    if (index != 0 && !list) {
+       ImGui::SameLine();
+     }
+-    if (ImGui::Button(std::format("{}##{}", buttons_[index], index).c_str())) {
++    if (ImGui::Button(std::format("{}##{}", buttons_[index], index).c_str(), size)) {
+       ImGui::CloseCurrentPopup();
+       Choose(static_cast<u32>(index), {});
+       return;
+@@ -85,14 +91,29 @@ void PromptDialog::DrawInput() {
+ }
+ 
+ bool PromptDialog::Draw(ImGuiIO& io) {
+-  (void)io;
+   bool first_draw = false;
+   if (!opened_) {
+     ImGui::OpenPopup(label_.c_str());
+     opened_ = true;
+     first_draw = true;
+   }
+-  if (!ImGui::BeginPopupModal(label_.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
++  // Sized like the console's own: a part of the picture, whatever its resolution.
++  const float text = std::max(io.DisplaySize.y / 27.0f, 13.0f);
++  ImGui::PushFont(io.Fonts->Fonts.Size > 1 ? io.Fonts->Fonts[1] : nullptr, text);
++  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(text, text * 0.7f));
++  ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(text * 0.5f, text * 0.3f));
++  ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(text * 0.5f, text * 0.5f));
++  const auto restore = [] {
++    ImGui::PopStyleVar(3);
++    ImGui::PopFont();
++  };
++  ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f),
++                          ImGuiCond_Always, ImVec2(0.5f, 0.5f));
++  ImGui::SetNextWindowSize(ImVec2(std::min(text * 24.0f, io.DisplaySize.x), 0), ImGuiCond_Always);
++  if (!ImGui::BeginPopupModal(label_.c_str(), nullptr,
++                              ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
++                                  ImGuiWindowFlags_NoCollapse)) {
++    restore();
+     Complete({});
+     closing_ = true;
+     return false;
+@@ -108,8 +129,13 @@ bool PromptDialog::Draw(ImGuiIO& io) {
+   } else {
+     DrawButtons();
+   }
+-  ImGui::Spacing();
++  if (!closing_ && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) {
++    ImGui::CloseCurrentPopup();
++    Complete({});
++    closing_ = true;
++  }
+   ImGui::EndPopup();
++  restore();
+   return !closing_;
+ }
+ 
+diff --git a/src/ui/ui_state.h b/src/ui/ui_state.h
+index 28dc8cc..15610b2 100644
+--- a/src/ui/ui_state.h
++++ b/src/ui/ui_state.h
+@@ -132,7 +132,7 @@ struct UISystem::State {
+   ui::FrameStatsProvider frame_stats;
+   TitleInfo title_info;
+   IAchievementRegistry* achievements = nullptr;
+-  u32 prompt_count = 0;
++  std::atomic<u32> prompt_count = 0;
+   std::mutex toast_mutex;
+   std::unique_ptr<ui::AchievementToastDialog> toast;
+   ScopeGuard toast_listener;
+diff --git a/src/ui/ui_system.cpp b/src/ui/ui_system.cpp
+index 0664bbd..6103853 100644
+--- a/src/ui/ui_system.cpp
++++ b/src/ui/ui_system.cpp
+@@ -543,9 +543,19 @@ void UISystem::DrawOverlays(IOverlayRenderer& renderer) {
+     return;
+   }
+   std::lock_guard frame(s.frame_mutex);
++  // Read here: the input system can be waiting for the UI thread, which must not wait for it.
++  const bool asking = s.prompt_count > 0 && s.input;
++  u16 pad = 0;
++  if (asking) {
++    const rex::hid::PadState state = s.input->GetUIState();
++    constexpr i32 kTilt = 16000;
++    pad = state.buttons;
++    pad |= state.thumb_ly > kTilt ? 1 : state.thumb_ly < -kTilt ? 2 : 0;
++    pad |= state.thumb_lx < -kTilt ? 4 : state.thumb_lx > kTilt ? 8 : 0;
++  }
+   ImDrawData* data = nullptr;
+   (void)RunSynchronousUnless(
+-      [&s, &data] {
++      [&s, &data, asking, pad] {
+         if (!s.imgui) {
+           return;
+         }
+@@ -555,6 +565,7 @@ void UISystem::DrawOverlays(IOverlayRenderer& renderer) {
+           s.applied_style = s.style;
+         }
+         s.imgui->SetDisplay(s.window_width, s.window_height, s.content_scale);
++        s.imgui->SetPad(asking, pad);
+         data = s.imgui->BuildFrame();
+         s.SyncOverlayBlock();
+       },
+diff --git a/src/xam/CMakeLists.txt b/src/xam/CMakeLists.txt
+index 87ea8f4..400e4e5 100644
+--- a/src/xam/CMakeLists.txt
++++ b/src/xam/CMakeLists.txt
+@@ -10,6 +10,8 @@ set(REXXAM_SOURCES
+     content_manager.cpp
+     content_package.cpp
+     user_profile.cpp
++    live.cpp
++    xam_live.cpp
+     xam_module.cpp
+     xam_avatar.cpp
+     xam_content.cpp
+diff --git a/src/xam/app/xgi_app.cpp b/src/xam/app/xgi_app.cpp
+index f0bed6d..b45b1db 100644
+--- a/src/xam/app/xgi_app.cpp
++++ b/src/xam/app/xgi_app.cpp
+@@ -18,6 +18,10 @@
+ #include <rex/xam/app_manager.h>
+ #include <rex/xam/title_lifecycle.h>
+ #include "xam/stub_log.h"
++#include "xam/live_servers.h"
++#include <rex/xam/live.h>
++#include <cstring>
++#include <random>
+ 
+ namespace rex {
+ namespace xam {
+@@ -136,6 +140,26 @@ kernel::X_HRESULT XGIApp::DispatchMessageSync(u32 message, u32 buffer_ptr, u32 b
+           "{:08X})",
+           session_ptr, flags, num_slots_public, num_slots_private, user_xuid, session_info_ptr,
+           nonce_ptr);
++      if (ILive* const live = GetLive(); live && (flags & 1) && session_info_ptr) {
++        // The host makes up the session: an ID, how to reach the host, a key.
++        std::random_device random;
++        u8* const info = membase_.TranslateVirtual<u8*>(session_info_ptr);
++        for (u32 i = 0; i < 60; ++i) {
++          info[i] = static_cast<u8>(random());
++        }
++        info[0] = 0xAE;  // the ID of a session on Live
++        WriteLiveAddress(info + 8, live->GetXUID());
++        if (nonce_ptr) {
++          u8* const nonce = membase_.TranslateVirtual<u8*>(nonce_ptr);
++          for (u32 i = 0; i < 8; ++i) {
++            nonce[i] = static_cast<u8>(random());
++          }
++        }
++      }
++      if (session_info_ptr) {
++        // (a guest gets it from the host)
++        LiveSessionOpened(session_ptr, flags, memory::load_and_swap<u64>(membase_.TranslateVirtual<u8*>(session_info_ptr)));
++      }
+       return kernel::X_E_SUCCESS;
+     }
+     case 0x000B0011: {
+@@ -154,6 +178,7 @@ kernel::X_HRESULT XGIApp::DispatchMessageSync(u32 message, u32 buffer_ptr, u32 b
+       u64 session_nonce = args->session_nonce;
+ 
+       REXXAM_DEBUG("XGISessionDelete({:08X}, {:08X}, {:016X})", obj_ptr, flags, session_nonce);
++      LiveSessionClosed(obj_ptr);
+ 
+       return kernel::X_E_SUCCESS;
+     }
+@@ -179,6 +204,8 @@ kernel::X_HRESULT XGIApp::DispatchMessageSync(u32 message, u32 buffer_ptr, u32 b
+                    user_count, xuid_array_ptr, user_index_array, private_slots_array);
+       return kernel::X_E_SUCCESS;
+     }
++    case 0x000B0013:  // XSessionLeave: as with joining, only the title's own list matters here
++      return kernel::X_E_SUCCESS;
+     case 0x000B0014: {
+       REX_ASSERT(!buffer_length || buffer_length == 16);
+ 
+diff --git a/src/xam/app/xlivebase_app.cpp b/src/xam/app/xlivebase_app.cpp
+index fb1c907..9bfb8fd 100644
+--- a/src/xam/app/xlivebase_app.cpp
++++ b/src/xam/app/xlivebase_app.cpp
+@@ -10,11 +10,21 @@
+  */
+ 
+ #include "xam/app/xam_apps.h"
++
++#include <algorithm>
++#include <cstring>
++#include <memory>
++#include <vector>
++
+ #include <rex/logging/log_category.h>
+ #include "xam/categories.h"
+ #include <rex/platform/thread.h>
++#include <rex/xam/live.h>
+ #include <rex/xam/title_lifecycle.h>
++#include "xam/enumerator_object.h"
++#include "xam/live_servers.h"
+ #include "xam/stub_log.h"
++#include "xam/xam_state.h"
+ 
+ namespace rex {
+ namespace xam {
+@@ -23,12 +33,56 @@ using namespace rex::kernel;
+ namespace apps {
+ using namespace rex::kernel;
+ 
++namespace {
++
++constexpr u32 kMaxFriends = 100;
++
++/** One argument of a message that goes through the XLiveBase marshaller. */
++struct Argument {
++  be_u32 type;
++  be_u32 reserved;
++  be_u64 value;
++};
++
++// XONLINE_FRIEND: 0 XUID, 8 name (16), 18 state, 1C session, 24 title, 28 last seen, 30 invite,
++// 38 its time, 40 length of the rich presence, 44 its text (64 UTF-16 letters).
++constexpr u32 kFriendSize = 0xC4;
++
++u32 FriendState(const LiveFriend& f) {
++  return (f.online ? 0x1u : 0) | (f.playing ? 0x2u : 0) | (f.asked ? 0x40000000u : 0) |
++         (f.asks ? 0x80000000u : 0);
++}
++
++}  // namespace
++
+ XLiveBaseApp::XLiveBaseApp(const XAMKernelInterfaces& title) : rex::xam::XAMApplet(title, 0xFC) {}
+ 
+ kernel::X_HRESULT XLiveBaseApp::DispatchMessageSync(u32 message, u32 buffer_ptr,
+                                                     u32 buffer_length) {
+   auto buffer = membase_.TranslateVirtual(buffer_ptr);
+   switch (message) {
++    case 0x0005000C: {
++      // XStringVerify, Xbox Live's word filter. The buffer starts with the request, which holds at 0x2C
++      // where the answer goes and at 0x30 its size: a packed {count, pointer to one HRESULT each}, the
++      // results right behind it. There is no list of forbidden words here: every text is fine.
++      REXXAM_DEBUG("XStringVerify({:08X}, {:08X})", buffer_ptr, buffer_length);
++      const u32 request = buffer_ptr ? memory::load_and_swap<u32>(buffer) : 0;
++      if (!request) {
++        return kernel::X_E_INVALIDARG;
++      }
++      const u8* its = membase_.TranslateVirtual(request);
++      const u32 answer_ptr = memory::load_and_swap<u32>(its + 0x2C);
++      const u32 size = memory::load_and_swap<u32>(its + 0x30);
++      constexpr u32 kHead = 6;
++      if (!answer_ptr || size < kHead || size > kHead + 0x1000) {
++        return kernel::X_E_INVALIDARG;
++      }
++      u8* answer = membase_.TranslateVirtual(answer_ptr);
++      std::memset(answer, 0, size);
++      memory::store_and_swap<u16>(answer, static_cast<u16>((size - kHead) / 4));
++      memory::store_and_swap<u32>(answer + 2, answer_ptr + kHead);
++      return kernel::X_E_SUCCESS;
++    }
+     case 0x00058004: {
+       REX_ASSERT(!buffer_length || buffer_length == 4);
+       REXXAM_DEBUG("XLiveBaseGetLogonId({:08X})", buffer_ptr);
+@@ -48,14 +102,90 @@ kernel::X_HRESULT XLiveBaseApp::DispatchMessageSync(u32 message, u32 buffer_ptr,
+       // XONLINE_E_LOGON_NO_NETWORK_CONNECTION
+       return 0x80151802;
+     }
++    case 0x0005800E: {
++      // XUserMuteListQuery. The buffer holds the user, at 8 the other player and at 0x10 what comes of
++      // the call; the second argument points at the answer. Players who blocked each other are kept
++      // apart by the server, so nobody is muted here. Titles take what is there for the answer.
++      REXXAM_DEBUG("XUserMuteListQuery({:08X}, {:08X})", buffer_ptr, buffer_length);
++      if (!buffer_ptr || !buffer_length) {
++        return kernel::X_E_INVALIDARG;
++      }
++      memory::store_and_swap<u32>(membase_.TranslateVirtual(buffer_length), 0);
++      memory::store_and_swap<u32>(buffer + 0x10, kernel::X_ERROR_SUCCESS);
++      return kernel::X_E_SUCCESS;
++    }
+     case 0x00058020: {
+-      REX_XAM_STUB("CXLiveFriends::Enumerate({:08X}, {:08X})", buffer_ptr, buffer_length);
+-      return kernel::X_E_FAIL;
++      // XFriendsCreateEnumerator. The second argument points at the user, the first friend and how
++      // many, then at where the buffer's size and the handle go.
++      REXXAM_DEBUG("CXLiveFriends::Enumerate({:08X}, {:08X})", buffer_ptr, buffer_length);
++      ILive* live = GetLive();
++      if (!live || !buffer_length) {
++        return kernel::X_E_FAIL;
++      }
++      const auto* arguments = membase_.TranslateVirtual<const Argument*>(buffer_length);
++      const auto argument = [&](int i) { return static_cast<u32>(arguments[i].value); };
++      if (!argument(0) || !argument(1) || !argument(2)) {
++        return kernel::X_E_INVALIDARG;
++      }
++      const auto value = [&](int i) {
++        return memory::load<be_u32>(membase_.TranslateVirtual(argument(i)));
++      };
++      const u32 user = value(0), first = value(1), count = value(2);
++      if (!count || count > kMaxFriends || !argument(4)) {
++        return kernel::X_E_INVALIDARG;
++      }
++      auto items = std::make_unique<StaticItemList>(count, kFriendSize);
++      const std::vector<LiveFriend> friends = live->GetFriends();
++      for (size_t i = first; i < friends.size(); ++i) {
++        const LiveFriend& f = friends[i];
++        u8* item = items->Append();
++        memory::store<be_u64>(item, f.xuid);
++        std::memcpy(item + 8, f.name.data(), std::min<size_t>(f.name.size(), 15));
++        memory::store<be_u32>(item + 0x18, FriendState(f));
++        if (f.playing) {
++          memory::store<be_u32>(item + 0x24, CurrentXAM().GetTitleID());
++        }
++      }
++      REXXAM_DEBUG("Live: {} friends, from {}, {} at once", friends.size(), first, count);
++      kernel::X_HANDLE handle = 0;
++      const kernel::X_STATUS status = CreateEnumerator(
++          &handle, EnumeratorInit{user, GetAppID(), 0x58020, 0x58021, 0},
++          EnumeratorObject(count, kFriendSize,
++                           [items = std::move(items)](u32, u8* data, u32* written) {
++                             return items->Write(data, written);
++                           }));
++      if (status != kernel::X_STATUS_SUCCESS) {
++        return kernel::X_E_FAIL;
++      }
++      if (argument(3)) {
++        memory::store<be_u32>(membase_.TranslateVirtual(argument(3)), count * kFriendSize);
++      }
++      memory::store<be_u32>(membase_.TranslateVirtual(argument(4)), handle);
++      return kernel::X_E_SUCCESS;
+     }
+     case 0x00058023: {
+-      REX_XAM_STUB("CXLiveMessaging::XMessageGameInviteGetAcceptedInfo({:08X}, {:08X})", buffer_ptr,
+-                   buffer_length);
+-      return kernel::X_E_FAIL;
++      // XInviteGetAcceptedInfo. The second argument points at the user, then at the answer: who is invited, by
++      // whom, the title and the session.
++      REXXAM_DEBUG("XInviteGetAcceptedInfo({:08X}, {:08X})", buffer_ptr, buffer_length);
++      ILive* const live = GetLive();
++      const LiveInvite invite = GetAcceptedInvite();
++      if (!live || !invite.session || !buffer_length) {
++        return kernel::X_E_FAIL;
++      }
++      const u32 answer = static_cast<u32>(
++          membase_.TranslateVirtual<const Argument*>(buffer_length)[1].value);
++      if (!answer) {
++        return kernel::X_E_INVALIDARG;
++      }
++      u8* const info = membase_.TranslateVirtual<u8*>(answer);
++      std::memset(info, 0, 0x58);
++      memory::store<be_u64>(info, live->GetXUID());
++      memory::store<be_u64>(info + 8, invite.from);
++      memory::store<be_u32>(info + 0x10, CurrentXAM().GetTitleID());
++      memory::store<be_u64>(info + 0x14, invite.session);
++      WriteLiveAddress(info + 0x1C, invite.from);
++      memory::store<be_u32>(info + 0x50, 1);  // from an invitation
++      return kernel::X_E_SUCCESS;
+     }
+     case 0x00058046: {
+       REX_XAM_STUB("XLiveBaseUnk58046({:08X}, {:08X})", buffer_ptr, buffer_length);
+diff --git a/src/xam/live.cpp b/src/xam/live.cpp
+new file mode 100644
+index 0000000..1df6daf
+--- /dev/null
++++ b/src/xam/live.cpp
+@@ -0,0 +1,247 @@
++/**
++ * @file        xam/live.cpp
++ * @brief       The player's Xbox Live sign-in, and the servers of the title
++ */
++
++#include <vector>
++#include <algorithm>
++#include <rex/xam/live.h>
++
++#include <atomic>
++#include <cstring>
++#include <mutex>
++
++#include <rex/kernel/object/notification_broadcaster.h>
++#include <rex/logging/log_category.h>
++
++#include "xam/categories.h"
++#include "xam/live_servers.h"
++#include "xam/xam_state.h"
++#include "xam/xam_ui.h"
++
++namespace rex::xam {
++
++namespace {
++
++constexpr u32 kSigninChanged = 0x0000000A;
++constexpr u32 kConnectionChanged = 0x02000001;
++constexpr u32 kInviteAccepted = 0x02000002;
++constexpr u32 kFriendsPresenceChanged = 0x04000001;
++constexpr u32 kSessionUsesPresence = 2;
++constexpr u32 kLogonConnectionEstablished = 0x001510F0;
++constexpr u32 kLogonNotLoggedOn = 0x80151802;
++
++std::atomic<ILive*> g_live{nullptr};
++std::mutex g_mutex;
++std::vector<std::string> g_hosts;
++
++struct OpenSession {
++  u32 object;
++  u64 id;
++};
++std::mutex g_session_lock;
++std::vector<OpenSession> g_sessions;
++std::vector<LiveInvite> g_seen;  // the invitations that have made their question
++LiveInvite g_accepted;
++
++// Asks about invitations that are new. Those taken back or answered can come again later.
++void AskInvites() {
++  ILive* const live = GetLive();
++  if (!live) {
++    return;
++  }
++  std::vector<LiveFriend> fresh;
++  {
++    const auto friends = live->GetFriends();
++    const std::scoped_lock lock(g_session_lock);
++    std::erase_if(g_seen, [&](const LiveInvite& i) {
++      return std::ranges::none_of(friends, [&](const LiveFriend& f) {
++        return f.invites && f.xuid == i.from && f.session == i.session;
++      });
++    });
++    for (const LiveFriend& f : friends) {
++      const bool seen = std::ranges::any_of(g_seen, [&](const LiveInvite& i) { return i.from == f.xuid; });
++      if (f.invites && f.session && !seen) {
++        g_seen.push_back({f.xuid, f.session});
++        fresh.push_back(f);
++      }
++    }
++  }
++  for (const LiveFriend& f : fresh) {
++    REXXAM_INFO("Live: {} invites the player", f.name);
++    // The first button is the one a press meant for the game would hit.
++    ui::PromptConfig config{.title = f.name + " invites you",
++                            .body = "Join their session? A round you are playing now ends.",
++                            .buttons = {"Not now", "Join"}};
++    XAMShowPrompt(std::move(config), [f](const ui::PromptResult& prompt) {
++      ILive* const now = GetLive();
++      if (!now) {
++        return;
++      }
++      const bool yes = !prompt.canceled && prompt.button == 1;
++      now->AnswerInvite(f.xuid, yes);
++      if (yes && FindCurrentXAM()) {
++        {
++          const std::scoped_lock lock(g_session_lock);
++          g_accepted = {f.xuid, f.session};
++        }
++        CurrentTitle().notifier.BroadcastNotification(kInviteAccepted, 0);
++      }
++    });
++  }
++}
++
++}  // namespace
++
++void WriteLiveAddress(u8* address, u64 xuid) {
++  const be_u64 its = xuid;
++  const u8 loopback[4] = {127, 0, 0, 1};
++  std::memset(address, 0, 36);
++  std::memcpy(address, loopback, 4);
++  std::memcpy(address + 4, loopback, 4);
++  address[8] = 3074 >> 8;
++  address[9] = 3074 & 0xFF;
++  address[10] = 0xCC;
++  std::memcpy(address + 11, reinterpret_cast<const u8*>(&its) + 3, 5);
++  std::memcpy(address + 16, kPeerMark, sizeof(kPeerMark));
++  std::memcpy(address + 20, &its, sizeof(its));
++}
++
++void LiveSessionOpened(u32 object, u32 flags, u64 session) {
++  if (flags & kSessionUsesPresence) {
++    const std::scoped_lock lock(g_session_lock);
++    std::erase_if(g_sessions, [&](const OpenSession& s) { return s.object == object; });
++    g_sessions.push_back({object, session});
++  }
++}
++
++void LiveSessionClosed(u32 object) {
++  const std::scoped_lock lock(g_session_lock);
++  std::erase_if(g_sessions, [&](const OpenSession& s) { return s.object == object; });
++}
++
++u64 GetLiveSession() {
++  const std::scoped_lock lock(g_session_lock);
++  return g_sessions.empty() ? 0 : g_sessions.back().id;
++}
++
++LiveInvite GetAcceptedInvite() {
++  const std::scoped_lock lock(g_session_lock);
++  return g_accepted;
++}
++
++void SetLive(ILive* live) {
++  g_live = live;
++}
++
++ILive* GetLive() {
++  ILive* live = g_live;
++  return live && live->IsSignedIn() ? live : nullptr;
++}
++
++bool InviteToSession(u64 xuid) {
++  ILive* const live = GetLive();
++  const u64 session = GetLiveSession();
++  if (!live || !session) {
++    return false;
++  }
++  live->Invite(xuid, session);
++  return true;
++}
++
++void NotifyLiveChange(bool friends_only) {
++  if (!FindCurrentXAM()) {
++    return;
++  }
++  auto& notifier = CurrentTitle().notifier;
++  if (!friends_only) {
++    notifier.BroadcastNotification(kSigninChanged, 1);
++    notifier.BroadcastNotification(kConnectionChanged,
++                                   GetLive() ? kLogonConnectionEstablished : kLogonNotLoggedOn);
++  }
++  notifier.BroadcastNotification(kFriendsPresenceChanged, 0);
++  AskInvites();
++}
++
++u32 GetServerAddress(const std::string& host) {
++  std::lock_guard lock(g_mutex);
++  size_t i = 0;
++  while (i < g_hosts.size() && g_hosts[i] != host) {
++    ++i;
++  }
++  if (i == g_hosts.size()) {
++    if (i == 250) {
++      return 0;
++    }
++    g_hosts.push_back(host);
++    REXXAM_DEBUG("Live: {} is server {}", host, i + 1);
++  }
++  return kServerNet | static_cast<u32>(i + 1);
++}
++
++u16 FindServerPort(u32 address, u16 port) {
++  std::string host;
++  {
++    std::lock_guard lock(g_mutex);
++    const u32 i = (address & 0xFF) - 1;
++    if ((address & 0xFFFFFF00) != kServerNet || i >= g_hosts.size()) {
++      return 0;
++    }
++    host = g_hosts[i];
++  }
++  ILive* live = GetLive();
++  const u16 local = live ? live->GetServerPort(host, port) : 0;
++  REXXAM_DEBUG("Live: connecting to {}:{} by port {}", host, port, local);
++  return local;
++}
++
++namespace {
++
++std::mutex g_peer_lock;
++std::vector<u64> g_peers;  // the address of number i ends in i + 1
++
++}  // namespace
++
++u32 GetPeerAddress(u64 xuid) {
++  const std::scoped_lock lock(g_peer_lock);
++  auto found = std::ranges::find(g_peers, xuid);
++  if (found == g_peers.end()) {
++    if (g_peers.size() >= 60000) {
++      return 0;
++    }
++    found = g_peers.insert(g_peers.end(), xuid);
++  }
++  return kPeerNet + static_cast<u32>(found - g_peers.begin()) + 1;
++}
++
++void ToLocal(u32* address, u16* port) {
++  ILive* const live = GetLive();
++  if (!live || (*address & 0xFFFF0000) != kPeerNet) {
++    return;
++  }
++  u64 xuid;
++  {
++    const std::scoped_lock lock(g_peer_lock);
++    const u32 index = (*address & 0xFFFF) - 1;
++    if (index >= g_peers.size()) {
++      return;
++    }
++    xuid = g_peers[index];
++  }
++  if (const u16 local = live->GetPeerPort(xuid, *port)) {
++    *address = 0x7F000001;
++    *port = local;
++  }
++}
++
++void FromLocal(u32* address, u16* port) {
++  ILive* const live = GetLive();
++  u64 xuid;
++  u16 their;
++  if (live && *address == 0x7F000001 && live->FindPeer(*port, &xuid, &their)) {
++    *address = GetPeerAddress(xuid);
++    *port = their;
++  }
++}
++
++}  // namespace rex::xam
+diff --git a/src/xam/live_servers.h b/src/xam/live_servers.h
+new file mode 100644
+index 0000000..5fddec0
+--- /dev/null
++++ b/src/xam/live_servers.h
+@@ -0,0 +1,57 @@
++/**
++ * @file        xam/live_servers.h
++ * @brief       Made-up addresses for the servers of the title (private)
++ */
++
++#pragma once
++
++#include <string>
++
++#include <rex/types.h>
++
++namespace rex::xam {
++
++/** 198.18.36.x, from the range set aside for tests, so no real computer has it. */
++inline constexpr u32 kServerNet = 0xC6122400;
++
++/** Returns the address given out for a host name, in host byte order, 0 when there are too many. */
++u32 GetServerAddress(const std::string& host);
++
++/** Returns the port on this computer that stands in for an address from GetServerAddress, or 0. */
++u16 FindServerPort(u32 address, u16 port);
++
++/** 198.19.0.x: the other players, from the same range. */
++inline constexpr u32 kPeerNet = 0xC6130000;
++
++/** Returns the address given out for a player, in host byte order, 0 when there are too many. */
++u32 GetPeerAddress(u64 xuid);
++
++/** Replaces a player's address and port with those that stand in for them. Host byte order. */
++void ToLocal(u32* address, u16* port);
++
++/** The other way round, for the sender of a datagram. */
++void FromLocal(u32* address, u16* port);
++
++/** The first bytes of XNADDR::abOnline here, followed by the player's XUID. */
++inline constexpr char kPeerMark[4] = {'R', 'E', 'X', '1'};
++
++/** Writes the XNADDR (36 bytes) of a player. */
++void WriteLiveAddress(u8* address, u64 xuid);
++
++/** An invitation the player said yes to. */
++struct LiveInvite {
++  u64 from = 0;
++  u64 session = 0;
++};
++
++/** Keeps which session friends can be invited to: the last one opened that the title shows to others. */
++void LiveSessionOpened(u32 object, u32 flags, u64 session);
++void LiveSessionClosed(u32 object);
++
++/** Returns the ID of that session, 0 when there is none. */
++u64 GetLiveSession();
++
++/** Returns the last invitation the player accepted, with session 0 when there is none. */
++LiveInvite GetAcceptedInvite();
++
++}  // namespace rex::xam
+diff --git a/src/xam/socket_object.cpp b/src/xam/socket_object.cpp
+index 8d65392..2a1a902 100644
+--- a/src/xam/socket_object.cpp
++++ b/src/xam/socket_object.cpp
+@@ -25,6 +25,7 @@
+ #include <rex/memory/endian.h>
+ #include <rex/platform/socket.h>
+ #include <rex/platform.h>
++#include "xam/live_servers.h"
+ #include "xam/socket_object.h"
+ 
+ #include <rex/kernel/title_runtime.h>
+@@ -652,9 +653,14 @@ int SocketObject::RecvFrom(u8* buf, u32 buf_len, u32 flags, N_XSOCKADDR_IN* from
+                           reinterpret_cast<sockaddr*>(&nfrom), &nfromlen);
+   } while (ret == -1 && WaitToRetry(*this, SocketReady::kRead));
+   if (from) {
++    u32 address = ntohl(nfrom.sin_addr.s_addr);
++    u16 port = ntohs(nfrom.sin_port);
++    if (type == kXSockDgram && ret != -1) {
++      FromLocal(&address, &port);
++    }
+     from->sin_family = nfrom.sin_family;
+-    from->sin_addr = ntohl(nfrom.sin_addr.s_addr);
+-    from->sin_port = ntohs(nfrom.sin_port);
++    from->sin_addr = address;
++    from->sin_port = port;
+     std::memset(from->x_sin_zero, 0, sizeof(from->x_sin_zero));
+   }
+ 
+@@ -684,8 +690,13 @@ ReceiveResult SocketObject::TryRecvFrom(u8* buf, u32 buf_len, u32 flags) const {
+     return result;
+   }
+   result.from.sin_family = nfrom.sin_family;
+-  result.from.sin_addr = ntohl(nfrom.sin_addr.s_addr);
+-  result.from.sin_port = ntohs(nfrom.sin_port);
++  u32 address = ntohl(nfrom.sin_addr.s_addr);
++  u16 port = ntohs(nfrom.sin_port);
++  if (type == kXSockDgram) {
++    FromLocal(&address, &port);
++  }
++  result.from.sin_addr = address;
++  result.from.sin_port = port;
+   std::memset(result.from.x_sin_zero, 0, sizeof(result.from.x_sin_zero));
+   result.from_len = static_cast<u32>(nfromlen);
+   return result;
+@@ -751,7 +762,14 @@ int SocketObject::SendTo(u8* buf, u32 buf_len, u32 flags, N_XSOCKADDR_IN* to, u3
+   if ((to && to_len < sizeof(XSOCKADDR_IN)) || buf_len > kMaxSocketLength) {
+     return -1;
+   }
+-  const sockaddr_in nto = to ? ToHost(*to) : sockaddr_in{};
++  sockaddr_in nto = to ? ToHost(*to) : sockaddr_in{};
++  if (to && type == kXSockDgram) {
++    u32 address = ntohl(nto.sin_addr.s_addr);
++    u16 port = ntohs(nto.sin_port);
++    ToLocal(&address, &port);
++    nto.sin_addr.s_addr = htonl(address);
++    nto.sin_port = htons(port);
++  }
+ 
+   int ret;
+   do {
+diff --git a/src/xam/socket_object.h b/src/xam/socket_object.h
+index 1ab4980..2eff89b 100644
+--- a/src/xam/socket_object.h
++++ b/src/xam/socket_object.h
+@@ -154,6 +154,8 @@ struct SocketObject final : kernel::IXAMObject {
+   std::atomic<bool> closed = false;
+   /** True once the native socket was seen bound to a port (UnboundDatagram checks it). */
+   mutable std::atomic<bool> bound_seen = false;
++  /** The port the title asked for, when the host gave another one, else 0. */
++  u16 title_port = 0;
+   /** The native socket, set once by Initialize or Accept and closed with the object. */
+   rex::platform::Socket socket;
+   /** Guards pending_receive. The receive thread never takes it. */
+diff --git a/src/xam/xam_live.cpp b/src/xam/xam_live.cpp
+new file mode 100644
+index 0000000..26daad2
+--- /dev/null
++++ b/src/xam/xam_live.cpp
+@@ -0,0 +1,85 @@
++/**
++ * @file        xam/xam_live.cpp
++ * @brief       The secure network exports a title signed in to Live needs
++ */
++
++#include <cstring>
++#include <random>
++
++#include <rex/logging/log_category.h>
++#include <rex/memory/mapped_ptr.h>
++#include <rex/ppc/hook.h>
++#include <rex/xam/live.h>
++
++#include "xam/xam_bodies.h"
++#include "xam/xam_state.h"
++
++namespace rex::xam {
++
++using namespace rex::kernel;
++
++namespace {
++
++constexpr u32 kConnected = 2;  // XNET_CONNECT_STATUS_CONNECTED
++
++}  // namespace
++
++// The stand-ins for the servers carry their own encryption, so keys and secure associations are only
++// names here.
++u32 NetDll_XNetCreateKey_entry([[maybe_unused]] u32 caller, MappedVoid id, MappedVoid key) {
++  std::random_device random;
++  if (id) {
++    for (int i = 0; i < 8; ++i) {
++      id.As<u8*>()[i] = static_cast<u8>(random());
++    }
++  }
++  if (key) {
++    for (int i = 0; i < 16; ++i) {
++      key.As<u8*>()[i] = static_cast<u8>(random());
++    }
++  }
++  return 0;
++}
++
++u32 NetDll_XNetRegisterKey_entry([[maybe_unused]] u32 caller, [[maybe_unused]] MappedVoid id,
++                                 [[maybe_unused]] MappedVoid key) {
++  return 0;
++}
++
++u32 NetDll_XNetUnregisterKey_entry([[maybe_unused]] u32 caller, [[maybe_unused]] MappedVoid id) {
++  return 0;
++}
++
++u32 NetDll_XNetUnregisterInAddr_entry([[maybe_unused]] u32 caller, [[maybe_unused]] u32 address) {
++  return 0;
++}
++
++u32 NetDll_XNetConnect_entry([[maybe_unused]] u32 caller, [[maybe_unused]] u32 address) {
++  return 0;
++}
++
++u32 NetDll_XNetGetConnectStatus_entry([[maybe_unused]] u32 caller, [[maybe_unused]] u32 address) {
++  return kConnected;
++}
++
++u32 XNetLogonGetMachineID_entry(MappedU64 id) {
++  if (id) {
++    *id = 0xFA00000012345678;  // the top byte marks a console's own ID
++  }
++  return 0;
++}
++
++u32 XNetLogonGetTitleID_entry([[maybe_unused]] u32 which) {
++  return CurrentXAM().GetTitleID();
++}
++
++}  // namespace rex::xam
++
++REX_XAM_BODY(__imp__NetDll_XNetCreateKey, rex::xam::NetDll_XNetCreateKey_entry)
++REX_XAM_BODY(__imp__NetDll_XNetRegisterKey, rex::xam::NetDll_XNetRegisterKey_entry)
++REX_XAM_BODY(__imp__NetDll_XNetUnregisterKey, rex::xam::NetDll_XNetUnregisterKey_entry)
++REX_XAM_BODY(__imp__NetDll_XNetUnregisterInAddr, rex::xam::NetDll_XNetUnregisterInAddr_entry)
++REX_XAM_BODY(__imp__NetDll_XNetConnect, rex::xam::NetDll_XNetConnect_entry)
++REX_XAM_BODY(__imp__NetDll_XNetGetConnectStatus, rex::xam::NetDll_XNetGetConnectStatus_entry)
++REX_XAM_BODY(__imp__XNetLogonGetMachineID, rex::xam::XNetLogonGetMachineID_entry)
++REX_XAM_BODY(__imp__XNetLogonGetTitleID, rex::xam::XNetLogonGetTitleID_entry)
+diff --git a/src/xam/xam_msg.cpp b/src/xam/xam_msg.cpp
+index b62ee39..30e3498 100644
+--- a/src/xam/xam_msg.cpp
++++ b/src/xam/xam_msg.cpp
+@@ -64,7 +64,15 @@ kernel::X_HRESULT XMsgStartIORequestEx(u32 app, u32 message, u32 overlapped_ptr,
+     CurrentTitle().threads.GetCallingThread()->SetLastError(kernel::X_ERROR_NOT_FOUND);
+   }
+   if (overlapped_ptr) {
+-    CurrentTitle().overlapped_dispatcher.Complete(overlapped_ptr, {.result = result});
++    // Titles take a word filter answer (XStringVerify) of no length for a failure.
++    u32 length = 0;
++    if (app == 0xFC && message == 0x0005000C && result == kernel::X_E_SUCCESS) {
++      const auto& membase = CurrentTitle().membase;
++      const u32 request = memory::load_and_swap<u32>(membase.TranslateVirtual(buffer_ptr));
++      length = memory::load_and_swap<u32>(membase.TranslateVirtual(request) + 0x30);
++    }
++    CurrentTitle().overlapped_dispatcher.Complete(overlapped_ptr,
++                                                  {.result = result, .length = length});
+     result = kernel::X_ERROR_IO_PENDING;
+   }
+   if (result == kernel::X_ERROR_SUCCESS || result == kernel::X_ERROR_IO_PENDING) {
+diff --git a/src/xam/xam_net.cpp b/src/xam/xam_net.cpp
+index 1fca837..1e376ee 100644
+--- a/src/xam/xam_net.cpp
++++ b/src/xam/xam_net.cpp
+@@ -41,7 +41,9 @@
+ #include "xam/argument_check.h"
+ #include "xam/stub_log.h"
+ #include "xam/xam_bodies.h"
++#include "xam/live_servers.h"
+ #include "xam/xam_state.h"
++#include <rex/xam/live.h>
+ 
+ #if REX_PLATFORM_WIN32
+ // Must be included last, it expects windows.h to be included before it.
+@@ -66,6 +68,7 @@ constexpr u32 kWSAENOTSOCK = 0x2736;
+ constexpr u32 kWSAENOPROTOOPT = 0x277A;
+ constexpr u32 kWSAEWOULDBLOCK = 0x2733;
+ constexpr u32 kWSAECANCELLED = 0x2777;
++constexpr u32 kWSAECONNREFUSED = 0x274D;
+ constexpr u32 kWSAIOIncomplete = 996;
+ constexpr u32 kWSAIOPending = 997;
+ using namespace rex::kernel;
+@@ -548,10 +551,11 @@ u32 NetDll_WSAWaitForMultipleEvents_entry(u32 num_events, MappedU32 events, u32
+   be_u32* guest_handles = events;
+   const std::vector<kernel::X_HANDLE> handles(guest_handles, guest_handles + num_events);
+ 
++  // The kernel's wait type is the other way round: 0 waits for all, 1 for any.
+   kernel::X_STATUS result = 0;
+   do {
+     result = CurrentTitle().threads.GetObjectWaiter().WaitGuestObjects(
+-        handles, wait_all, 6, 1, alertable, timeout != ~u32{0} ? &timeout_wait : nullptr);
++        handles, wait_all ? 0 : 1, 6, 1, alertable, timeout != ~u32{0} ? &timeout_wait : nullptr);
+   } while (result == kernel::X_STATUS_ALERTED);
+ 
+   if (kernel::XFAILED(result)) {
+@@ -622,15 +626,25 @@ struct XnAddrStatus {
+ 
+ u32 NetDll_XNetGetTitleXnAddr_entry([[maybe_unused]] u32 caller, GuestPtrT<XNADDR> addr_ptr) {
+   addr_ptr->ina.s_addr = htonl(INADDR_LOOPBACK);
+-  addr_ptr->inaOnline.s_addr = 0;
+-  addr_ptr->wPortOnline = 0;
++  addr_ptr->inaOnline.s_addr = GetLive() ? addr_ptr->ina.s_addr : 0;
++  addr_ptr->wPortOnline = GetLive() ? 3074 : 0;
+ 
+   // A zero abEnet makes titles that derive random numbers from it fail.
+   std::memset(addr_ptr->abEnet, 0xCC, 6);
+ 
++  // To the title this part is opaque. It says who the player is, for XNetXnAddrToInAddr on the other
++  // players' consoles.
+   std::memset(addr_ptr->abOnline, 0, 20);
++  if (ILive* const live = GetLive()) {
++    const be_u64 xuid = live->GetXUID();
++    std::memcpy(addr_ptr->abOnline, kPeerMark, sizeof(kPeerMark));
++    std::memcpy(addr_ptr->abOnline + sizeof(kPeerMark), &xuid, sizeof(xuid));
++    std::memcpy(addr_ptr->abEnet + 1, reinterpret_cast<const u8*>(&xuid) + 3, 5);
++  }
+ 
+-  return XnAddrStatus::kXNetGetXNAddrStatic;
++  return GetLive() ? XnAddrStatus::kXNetGetXNAddrDHCP | XnAddrStatus::kXNetGetXNAddrGateway |
++                         XnAddrStatus::kXNetGetXNAddrDNS | XnAddrStatus::kXNetGetXNAddrOnline
++                   : XnAddrStatus::kXNetGetXNAddrStatic;
+ }
+ 
+ u32 NetDll_XNetGetDebugXnAddr_entry([[maybe_unused]] u32 caller, GuestPtrT<XNADDR> addr_ptr) {
+@@ -657,6 +671,14 @@ u32 NetDll_XNetXnAddrToInAddr_entry([[maybe_unused]] u32 caller, GuestPtrT<XNADD
+     return 1;
+   }
+   u32 addr = 0;
++  if (GetLive() && !std::memcmp(xn_addr->abOnline, kPeerMark, sizeof(kPeerMark))) {
++    be_u64 xuid;
++    std::memcpy(&xuid, xn_addr->abOnline + sizeof(kPeerMark), sizeof(xuid));
++    addr = htonl(GetPeerAddress(xuid));
++    std::memcpy(in_addr.GetHostPtr(), &addr, sizeof(addr));
++    REXXAM_INFO("Player {:016X} is at {:08X}", static_cast<u64>(xuid), ntohl(addr));
++    return addr ? 0 : 1;
++  }
+   std::memcpy(&addr, &xn_addr->inaOnline, sizeof(addr));
+   if (!addr) {
+     std::memcpy(&addr, &xn_addr->ina, sizeof(addr));
+@@ -685,16 +707,24 @@ struct XEthernetStatus {
+ };
+ 
+ u32 NetDll_XNetGetEthernetLinkStatus_entry([[maybe_unused]] u32 caller) {
+-  return 0;
++  return GetLive() ? XEthernetStatus::kXNetEthernetLinkActive |
++                         XEthernetStatus::kXNetEthernetLink100Mbps |
++                         XEthernetStatus::kXNetEthernetLinkFullDuplex
++                   : 0;
+ }
+ 
+-u32 NetDll_XNetDnsLookup_entry([[maybe_unused]] u32 caller, [[maybe_unused]] MappedString host,
++u32 NetDll_XNetDnsLookup_entry([[maybe_unused]] u32 caller, MappedString host,
+                                u32 event_handle, MappedU32 pdns) {
+   if (pdns) {
+     auto dns_guest = CurrentTitle().heap.SystemHeapAlloc(sizeof(XNDNS));
+     auto dns = CurrentTitle().membase.TranslateVirtual<XNDNS*>(dns_guest);
+     // A non zero status is an error.
+     dns->status = 1;
++    if (const u32 address = GetLive() && host ? GetServerAddress(host.As<const char*>()) : 0) {
++      dns->status = 0;
++      dns->cina = 1;
++      dns->aina[0].s_addr = htonl(address);
++    }
+     *pdns = dns_guest;
+   }
+   if (event_handle) {
+@@ -890,10 +920,26 @@ u32 NetDll_bind_entry([[maybe_unused]] u32 caller, u32 socket_handle, GuestPtrT<
+                 port + 10000);
+     status = socket->Bind(&native_name, namelen);
+   }
++  // Another copy of the title can have the port already. Other players only know the port the title
++  // asked for, so any other one does.
++  if (kernel::XFAILED(status) && GetLive() && socket->type == kXSockDgram &&
++      IsValidNameLength(namelen) && CallError(*socket) == 0x2740 /* WSAEADDRINUSE */) {
++    native_name.sin_port = 0;
++    status = socket->Bind(&native_name, namelen);
++    socket->title_port = static_cast<u16>(port);
++  }
+   if (kernel::XFAILED(status)) {
+     CurrentThread().SetLastError(IsValidNameLength(namelen) ? CallError(*socket) : kWSAEFAULT);
+     return -1;
+   }
++  if (N_XSOCKADDR bound; GetLive() && socket->type == kXSockDgram &&
++                         !kernel::XFAILED(socket->GetName(&bound))) {
++    u16 local;
++    std::memcpy(&local, bound.sa_data, sizeof(local));
++    local = ntohs(local);
++    GetLive()->OnBound(port ? static_cast<u16>(port) : local, local);
++    REXXAM_INFO("UDP port {} is {} here", port, local);
++  }
+ 
+   return 0;
+ }
+@@ -916,6 +962,10 @@ u32 NetDll_getsockname_entry([[maybe_unused]] u32 caller, u32 socket_handle,
+         status == kernel::X_STATUS_INVALID_PARAMETER_1 ? kWSAEINVAL : CallError(*socket));
+     return -1;
+   }
++  if (socket->title_port) {
++    const u16 port = htons(socket->title_port);
++    std::memcpy(native_name.sa_data, &port, sizeof(port));
++  }
+   name_ptr->address_family = native_name.address_family;
+   std::memcpy(name_ptr->sa_data, native_name.sa_data, sizeof(native_name.sa_data));
+   *namelen_ptr = sizeof(XSOCKADDR_IN);
+@@ -930,6 +980,20 @@ u32 NetDll_connect_entry([[maybe_unused]] u32 caller, u32 socket_handle, GuestPt
+   }
+ 
+   N_XSOCKADDR native_name(name);
++  if (u32 address; name && namelen >= sizeof(XSOCKADDR_IN)) {
++    u16 port;
++    std::memcpy(&port, native_name.sa_data, sizeof(port));
++    std::memcpy(&address, native_name.sa_data + sizeof(port), sizeof(address));
++    if (const u16 local = FindServerPort(ntohl(address), ntohs(port))) {
++      port = htons(local);
++      address = htonl(INADDR_LOOPBACK);
++      std::memcpy(native_name.sa_data, &port, sizeof(port));
++      std::memcpy(native_name.sa_data + sizeof(port), &address, sizeof(address));
++    } else if ((ntohl(address) & 0xFFFFFF00) == kServerNet) {
++      CurrentThread().SetLastError(kWSAECONNREFUSED);
++      return -1;
++    }
++  }
+   kernel::X_STATUS status = socket->Connect(&native_name, namelen);
+   if (kernel::XFAILED(status)) {
+     CurrentThread().SetLastError(IsValidNameLength(namelen) ? CallError(*socket) : kWSAEFAULT);
+diff --git a/src/xam/xam_ui.cpp b/src/xam/xam_ui.cpp
+index ccb10f2..0715e07 100644
+--- a/src/xam/xam_ui.cpp
++++ b/src/xam/xam_ui.cpp
+@@ -28,6 +28,8 @@
+ #include "xam/categories.h"
+ #include <rex/string/text.h>
+ 
++#include <rex/xam/live.h>
++#include "xam/live_servers.h"
+ #include "xam/xam_ui.h"
+ #include <rex/ppc/hook.h>
+ #include <rex/types.h>
+@@ -113,6 +115,97 @@ kernel::X_RESULT XAMPromptAndWait(const ui::PromptConfig& config, const F& compl
+ 
+ }  // namespace
+ 
++bool XAMShowPrompt(ui::PromptConfig config, std::function<void(const ui::PromptResult&)> done) {
++  if (GetXAMSettings().headless->Get() || !HasWindow()) {
++    return false;
++  }
++  // Keeps the title from the controller and tells it that something of the console is on screen.
++  struct Shown {
++    Shown() {
++      CurrentXAM().IncrementShownPrompts();
++      CurrentTitle().notifier.BroadcastNotification(0x9, true);
++    }
++    ~Shown() {
++      if (FindCurrentXAM()) {
++        CurrentXAM().DecrementShownPrompts();
++        CurrentTitle().notifier.BroadcastNotification(0x9, false);
++      }
++    }
++    ScopedTitleInputBlock block;
++  };
++  CurrentXAM().GetUI()->ShowPrompt(
++      std::move(config), [shown = std::make_shared<Shown>(), done = std::move(done)](
++                             const ui::PromptResult& prompt) mutable {
++        shown.reset();
++        done(prompt);
++      });
++  return true;
++}
++
++namespace {
++
++constexpr size_t kInviteRows = 7;
++
++// The friends who are in the game, a page at a time.
++bool ShowInvite(size_t from) {
++  ILive* const live = GetLive();
++  const u64 session = GetLiveSession();
++  if (!live) {
++    return false;
++  }
++  std::vector<LiveFriend> friends;
++  if (session) {
++    friends = live->GetFriends();
++    std::erase_if(friends, [](const LiveFriend& f) { return !f.playing; });
++  }
++  from = from < friends.size() ? from : 0;
++  const size_t count = std::min(friends.size() - from, kInviteRows);
++  const bool more = friends.size() > kInviteRows;
++  ui::PromptConfig config{.title = "Invite a friend"};
++  config.body = !session           ? "There is no session yet that somebody could join."
++                : friends.empty() ? "No friend is in this game now."
++                                  : "Who gets an invitation to this session?";
++  std::vector<LiveFriend> page(friends.begin() + from, friends.begin() + from + count);
++  for (const LiveFriend& f : page) {
++    config.buttons.push_back(f.name);
++  }
++  if (more) {
++    config.buttons.push_back("More");
++  }
++  config.buttons.push_back("Back");
++  return XAMShowPrompt(std::move(config), [=](const ui::PromptResult& prompt) {
++    ILive* const now = GetLive();
++    if (prompt.canceled || !now) {
++      return;
++    }
++    if (prompt.button < page.size()) {
++      REXXAM_INFO("Live: {} is invited", page[prompt.button].name);
++      now->Invite(page[prompt.button].xuid, session);
++    } else if (more && prompt.button == page.size()) {
++      ShowInvite(from + count);
++    }
++  });
++}
++
++}  // namespace
++
++u32 XamShowGameInviteUI_entry(u32 user_index, MappedU32 xuids, u32 count, MappedWString text) {
++  REXXAM_DEBUG("XamShowGameInviteUI({}, {:08X}, {}, {:08X})", user_index, xuids.GetGuestAddress(),
++               count, text.GetGuestAddress());
++  return ShowInvite(0) ? kernel::X_ERROR_SUCCESS : kernel::X_ERROR_FUNCTION_FAILED;
++}
++
++u32 XamShowNuiGameInviteUI_entry([[maybe_unused]] u32 tracking_id, u32 user_index, MappedU32 xuids,
++                                 u32 count, MappedWString text) {
++  return XamShowGameInviteUI_entry(user_index, xuids, count, text);
++}
++
++// The console's list of friends. What titles open it for is the invitation in it.
++u32 XamShowFriendsUI_entry(u32 user_index) {
++  REXXAM_DEBUG("XamShowFriendsUI({})", user_index);
++  return ShowInvite(0) ? kernel::X_ERROR_SUCCESS : kernel::X_ERROR_FUNCTION_FAILED;
++}
++
+ template <typename Close>
+ kernel::X_RESULT XAMDispatchPrompt(ui::PromptConfig config, Close close, u32 overlapped) {
+   auto pre = []() { CurrentTitle().notifier.BroadcastNotification(0x9, true); };
+@@ -396,6 +489,9 @@ u32 XamShowCommunitySessionsUI_entry([[maybe_unused]] u32 r3, [[maybe_unused]] u
+ 
+ REX_XAM_BODY(__imp__XamIsUIActive, rex::xam::XamIsUIActive_entry)
+ REX_XAM_BODY(__imp__XamShowMessageBoxUI, rex::xam::XamShowMessageBoxUI_entry)
++REX_XAM_BODY(__imp__XamShowFriendsUI, rex::xam::XamShowFriendsUI_entry)
++REX_XAM_BODY(__imp__XamShowGameInviteUI, rex::xam::XamShowGameInviteUI_entry)
++REX_XAM_BODY(__imp__XamShowNuiGameInviteUI, rex::xam::XamShowNuiGameInviteUI_entry)
+ REX_XAM_BODY(__imp__XamShowKeyboardUI, rex::xam::XamShowKeyboardUI_entry)
+ REX_XAM_BODY(__imp__XamShowDeviceSelectorUI, rex::xam::XamShowDeviceSelectorUI_entry)
+ REX_XAM_BODY(__imp__XamShowDirtyDiscErrorUI, rex::xam::XamShowDirtyDiscErrorUI_entry)
+diff --git a/src/xam/xam_ui.h b/src/xam/xam_ui.h
+index 19cd426..e7fda44 100644
+--- a/src/xam/xam_ui.h
++++ b/src/xam/xam_ui.h
+@@ -11,7 +11,10 @@
+ 
+ #pragma once
+ 
++#include <functional>
++
+ #include <rex/types.h>
++#include <rex/ui/dialog.h>
+ #include <rex/platform.h>
+ #include <rex/kernel/title_runtime.h>
+ 
+@@ -21,5 +24,12 @@ namespace xam {
+ /** Reports whether an XAM dialog is on screen. */
+ bool XAMIsUIActive();
+ 
++/**
++ * Shows a prompt of the console, over the title and without waiting for it. `done` comes on the UI's thread.
++ *
++ * @return False when there is no window.
++ */
++bool XAMShowPrompt(ui::PromptConfig config, std::function<void(const ui::PromptResult&)> done);
++
+ }  // namespace xam
+ }  // namespace rex
+diff --git a/src/xam/xam_user.cpp b/src/xam/xam_user.cpp
+index 9da1adb..46d2e23 100644
+--- a/src/xam/xam_user.cpp
++++ b/src/xam/xam_user.cpp
+@@ -10,7 +10,9 @@
+  */
+ 
+ #include "xam/xam_state.h"
++#include <rex/xam/live.h>
+ #include <cstring>
++#include <format>
+ 
+ #include "xam/xam_ui.h"
+ #include <rex/logging/log_category.h>
+@@ -42,6 +44,26 @@ namespace xam {
+ 
+ using namespace rex::kernel;
+ 
++namespace {
++
++/** The XUID the title sees: the online one while signed in to Live, as on the console. */
++u64 VisibleXUID() {
++  ILive* live = GetLive();
++  return live ? live->GetXUID() : CurrentXAM().GetUserProfile().GetXUID();
++}
++
++std::string VisibleName() {
++  ILive* live = GetLive();
++  return live ? live->GetName() : CurrentXAM().GetUserProfile().GetName();
++}
++
++/** eXUserSigninState_SignedInToLive or eXUserSigninState_SignedInLocally. */
++u32 VisibleSigninState() {
++  return GetLive() ? 2 : CurrentXAM().GetUserProfile().GetSigninState();
++}
++
++}  // namespace
++
+ i32 XamUserGetXUID_entry(u32 user_index, u32 type_mask, MappedU64 xuid_ptr) {
+   REX_ASSERT(type_mask == 1 || type_mask == 2 || type_mask == 3 || type_mask == 4 ||
+              type_mask == 7);
+@@ -55,7 +77,8 @@ i32 XamUserGetXUID_entry(u32 user_index, u32 type_mask, MappedU64 xuid_ptr) {
+       auto& user_profile = CurrentXAM().GetUserProfile();
+       auto type = user_profile.GetType() & type_mask;
+       if (type & (1 | 2 | 4)) {
+-        xuid = user_profile.GetXUID();
++        // 1 is the offline XUID, 2 the online one.
++        xuid = type == 1 ? user_profile.GetXUID() : VisibleXUID();
+         result = kernel::X_E_SUCCESS;
+       }
+     }
+@@ -70,8 +93,7 @@ u32 XamUserGetSigninState_entry(u32 user_index) {
+   u32 signin_state = 0;
+   if (user_index < 4) {
+     if (user_index == 0) {
+-      auto& user_profile = CurrentXAM().GetUserProfile();
+-      signin_state = user_profile.GetSigninState();
++      signin_state = VisibleSigninState();
+     }
+   }
+   return signin_state;
+@@ -87,7 +109,7 @@ struct X_USER_SIGNIN_INFO {
+ };
+ REX_STATIC_ASSERT_SIZE(X_USER_SIGNIN_INFO, 40);
+ 
+-i32 XamUserGetSigninInfo_entry(u32 user_index, [[maybe_unused]] u32 flags,
++i32 XamUserGetSigninInfo_entry(u32 user_index, u32 flags,
+                                GuestPtrT<X_USER_SIGNIN_INFO> info) {
+   if (!info) {
+     return static_cast<i32>(kernel::X_E_INVALIDARG);
+@@ -98,10 +120,10 @@ i32 XamUserGetSigninInfo_entry(u32 user_index, [[maybe_unused]] u32 flags,
+     return static_cast<i32>(kernel::X_E_NO_SUCH_USER);
+   }
+ 
+-  auto& user_profile = CurrentXAM().GetUserProfile();
+-  info->xuid = user_profile.GetXUID();
+-  info->signin_state = user_profile.GetSigninState();
+-  rex::string::CopyTruncating(info->name, user_profile.GetName(), rex::CountOf(info->name));
++  // Flag 2 asks for the offline XUID.
++  info->xuid = flags & 2 ? CurrentXAM().GetUserProfile().GetXUID() : VisibleXUID();
++  info->signin_state = VisibleSigninState();
++  rex::string::CopyTruncating(info->name, VisibleName(), rex::CountOf(info->name));
+   return kernel::X_E_SUCCESS;
+ }
+ 
+@@ -114,8 +136,7 @@ u32 XamUserGetName_entry(u32 user_index, MappedString buffer, u32 buffer_len) {
+     return kernel::X_E_NO_SUCH_USER;
+   }
+ 
+-  auto& user_profile = CurrentXAM().GetUserProfile();
+-  const auto& user_name = user_profile.GetName();
++  const auto user_name = VisibleName();
+   rex::string::CopyTruncating(buffer, user_name, std::min(buffer_len, static_cast<u32>(16)));
+   return kernel::X_E_SUCCESS;
+ }
+@@ -133,8 +154,7 @@ u32 XamUserGetGamerTag_entry(u32 user_index, MappedWString buffer, u32 buffer_le
+     return kernel::X_E_INVALIDARG;
+   }
+ 
+-  auto& user_profile = CurrentXAM().GetUserProfile();
+-  auto user_name = rex::string::ToUTF16(user_profile.GetName());
++  auto user_name = rex::string::ToUTF16(VisibleName());
+   rex::string::CopyAndSwapTruncating(buffer, user_name, std::min(buffer_len, static_cast<u32>(16)));
+   return kernel::X_E_SUCCESS;
+ }
+@@ -145,7 +165,7 @@ struct X_USER_READ_PROFILE_SETTINGS {
+ };
+ REX_STATIC_ASSERT_SIZE(X_USER_READ_PROFILE_SETTINGS, 8);
+ 
+-u32 XamUserReadProfileSettingsEx([[maybe_unused]] u32 title_id, u32 user_index, u32 xuid_count,
++u32 XamUserReadProfileSettingsEx(u32 title_id, u32 user_index, u32 xuid_count,
+                                  be_u64* xuids, u32 setting_count, be_u32* setting_ids,
+                                  [[maybe_unused]] u32 unk, be_u32* buffer_size_ptr, u8* buffer,
+                                  kernel::XOVERLAPPED* overlapped) {
+@@ -213,9 +233,11 @@ u32 XamUserReadProfileSettingsEx([[maybe_unused]] u32 title_id, u32 user_index,
+       CurrentTitle().membase.HostToGuestVirtual(buffer), buffer, buffer_size, needed_header_size);
+   for (u32 x = 0; x < xuid_entries; ++x) {
+     const u64 xuid = by_xuid ? static_cast<u64>(xuids[x]) : 0;
+-    const bool own_profile = !by_xuid || xuid == user_profile.GetXUID();
++    const bool own_profile = !by_xuid || xuid == user_profile.GetXUID() || xuid == VisibleXUID();
+     for (u32 n = 0; n < setting_count; ++n) {
+       u32 setting_id = setting_ids[n];
++      REXXAM_DEBUG("XamUserReadProfileSettings: title {:08X} user {} setting {:08X}", title_id,
++                   user_index, setting_id);
+       rex::xam::UserProfile::Setting* setting =
+           own_profile ? user_profile.GetSetting(setting_id) : nullptr;
+       if (own_profile && !setting) {
+@@ -284,36 +306,75 @@ u32 XamUserWriteProfileSettings_entry([[maybe_unused]] u32 title_id, u32 user_in
+   for (u32 n = 0; n < setting_count; ++n) {
+     const rex::xam::X_USER_PROFILE_SETTING& setting = settings[n];
+ 
+-    auto setting_type = static_cast<rex::xam::UserProfile::Setting::Type>(setting.data.type);
++    // The setting ID encodes the value type (bits 28-31) and the maximum size (bits 16-27), and
++    // XAM goes by the ID: titles do not always fill in XUSER_DATA.type (LEGO The Hobbit writes
++    // XPROFILE_TITLE_SPECIFIC1 with an uninitialized type byte, 0 or 128).
++    rex::xam::UserProfile::Setting::Key key;
++    key.value = static_cast<u32>(setting.setting_id);
++    auto setting_type = static_cast<rex::xam::UserProfile::Setting::Type>(key.type);
++    if (key.type > static_cast<u32>(rex::xam::UserProfile::Setting::Type::kDateTime)) {
++      setting_type = static_cast<rex::xam::UserProfile::Setting::Type>(setting.data.type);
++    }
+     if (setting_type == rex::xam::UserProfile::Setting::Type::kUnset) {
+       continue;
+     }
+ 
+     REXXAM_DEBUG(
+         "XamUserWriteProfileSettings: setting index [{}]:"
+-        " from={} setting_id={:08X} data.type={}",
+-        n, static_cast<u32>(setting.from), static_cast<u32>(setting.setting_id), setting.data.type);
++        " from={} setting_id={:08X} data.type={} type={}",
++        n, static_cast<u32>(setting.from), static_cast<u32>(setting.setting_id), setting.data.type,
++        setting_type);
+ 
++    const u32 id = setting.setting_id;
+     switch (setting_type) {
+       case rex::xam::UserProfile::Setting::Type::kContext:
+       case rex::xam::UserProfile::Setting::Type::kBinary: {
+-        u8* binary_ptr = CurrentTitle().membase.TranslateVirtual(setting.data.binary.ptr);
+         size_t binary_size = setting.data.binary.size;
++        if (key.size && binary_size > key.size) {
++          binary_size = key.size;
++        }
+         std::vector<u8> bytes(binary_size, 0);
+         if (setting.data.binary.ptr && binary_size) {
+-          std::memcpy(bytes.data(), binary_ptr, binary_size);
++          std::memcpy(bytes.data(),
++                      CurrentTitle().membase.TranslateVirtual(setting.data.binary.ptr),
++                      binary_size);
+         }
+-        user_profile.AddSetting(
+-            std::make_unique<rex::xam::UserProfile::BinarySetting>(setting.setting_id, bytes));
++        user_profile.AddSetting(std::make_unique<rex::xam::UserProfile::BinarySetting>(id, bytes));
+       } break;
+-      case rex::xam::UserProfile::Setting::Type::kUnicode:
+-      case rex::xam::UserProfile::Setting::Type::kDouble:
+-      case rex::xam::UserProfile::Setting::Type::kFloat:
+       case rex::xam::UserProfile::Setting::Type::kInt32:
++        user_profile.AddSetting(
++            std::make_unique<rex::xam::UserProfile::Int32Setting>(id, setting.data.s32));
++        break;
+       case rex::xam::UserProfile::Setting::Type::kInt64:
++        user_profile.AddSetting(
++            std::make_unique<rex::xam::UserProfile::Int64Setting>(id, setting.data.s64));
++        break;
++      case rex::xam::UserProfile::Setting::Type::kDouble:
++        user_profile.AddSetting(
++            std::make_unique<rex::xam::UserProfile::DoubleSetting>(id, setting.data.f64));
++        break;
++      case rex::xam::UserProfile::Setting::Type::kFloat:
++        user_profile.AddSetting(
++            std::make_unique<rex::xam::UserProfile::FloatSetting>(id, setting.data.f32));
++        break;
+       case rex::xam::UserProfile::Setting::Type::kDateTime:
++        user_profile.AddSetting(std::make_unique<rex::xam::UserProfile::DateTimeSetting>(
++            id, static_cast<i64>(static_cast<u64>(setting.data.filetime))));
++        break;
++      case rex::xam::UserProfile::Setting::Type::kUnicode: {
++        std::u16string text;
++        if (setting.data.unicode.ptr && setting.data.unicode.size) {
++          auto chars = reinterpret_cast<const be_u16*>(
++              CurrentTitle().membase.TranslateVirtual(setting.data.unicode.ptr));
++          for (u32 c = 0; c < setting.data.unicode.size / 2 && chars[c]; ++c) {
++            text.push_back(static_cast<char16_t>(static_cast<u16>(chars[c])));
++          }
++        }
++        user_profile.AddSetting(
++            std::make_unique<rex::xam::UserProfile::UnicodeSetting>(id, text));
++      } break;
+       default: {
+-        REX_XAM_STUB("XamUserWriteProfileSettings data type {}", setting_type);
++        REX_XAM_STUB("XamUserWriteProfileSettings data type {} id {:08X}", setting_type, id);
+       } break;
+     };
+   }
+@@ -338,7 +399,7 @@ u32 XamUserCheckPrivilege_entry(u32 user_index, [[maybe_unused]] u32 mask, Mappe
+     }
+   }
+ 
+-  *out_value = 0;
++  *out_value = GetLive() ? 1 : 0;
+   return kernel::X_ERROR_SUCCESS;
+ }
+ 
