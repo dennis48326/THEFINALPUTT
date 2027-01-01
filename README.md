@@ -4,6 +4,8 @@ Tiger Woods PGA TOUR 14 (Xbox 360) as a native Windows program. The game's own c
 [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk) and built for x64. Graphics: Direct3D 12 or Vulkan. Controllers, keyboard and sound: SDL3.
 The game's data is read straight from your disc image; none of it is in the program or in this repository.
 
+<a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
 - Courses at 60 frames per second (the console: 30, which is still a choice), 1280x720 or 2560x1440.
 - Its own launcher for the picture, the sound and the sign-in.
 - Online play again, on a server that stands in for Xbox Live and EA's servers: lobby, Quick Match, matches for two to four,
@@ -45,6 +47,21 @@ The keyboard and a controller both act as controller 1:
 With any argument the game starts at once, without the launcher, for example
 `tw14.exe --gpu.driver=vulkan --gpu.resolution_scale_x=2 --gpu.resolution_scale_y=2 --tw14.frame_rate=30`.
 
+### RecompLauncher and other launchers
+
+[RecompLauncher](https://recomplauncher.com) reads `recomplauncher.json` beside the program: it asks for your disc, and Play starts the
+game with no other window. Settings, saves, cache, logs and the online key are then in the game's `recompdata` folder. To sign in for
+online play, set "When You Press Play" to The Final Putt's launcher once. The same options work anywhere:
+
+| Option | What it does |
+|---|---|
+| `--data=<folder>` | Everything the program makes goes there: `tw14.toml`, `saves`, `cache`, `logs`, `online` (the key). `RECOMPLAUNCHER_DATA` does the same |
+| `--game_data_root=<image or folder>` | The game to play: the disc image, or a folder with its files (`default.xex`) |
+| `--launcher` | Opens the launcher first |
+
+Started by RecompLauncher (`RECOMPLAUNCHER=1`), Escape ends the game and RecompLauncher comes back. Exit codes: 0 and 10 a normal end,
+12 signed out because the account signed in on another PC, 20 no game or another one.
+
 ## Online
 
 On the launcher's **Online** page, sign in with Discord once; it opens your browser. From then on the game signs in by itself. The
@@ -83,6 +100,10 @@ The commands are for PowerShell.
 
 4. Start `tw14\out\build\win-amd64\RelWithDebInfo\tw14.exe`. To take the game elsewhere, copy `tw14.exe` and all `.dll` files beside it.
 
+To pack it: `powershell -ExecutionPolicy Bypass -File build.ps1 release`, then `py -3 package.py <version>` writes
+`dist\The-Final-Putt-v<version>-Windows-x64.zip` with `recomplauncher.json` at the top. Only a fixed list of names goes in: no game files,
+settings, saves, logs or keys. The program itself contains code made from the game.
+
 The code made in step 3 (`tw14/generated`, 290 MB) comes from the game: keep it to yourself.
 
 ## What is here
@@ -91,6 +112,7 @@ The code made in step 3 (`tw14/generated`, 290 MB) comes from the game: keep it 
 |---|---|
 | `tw14/src` | the port: launcher, hooks into the game, online, voice |
 | `live` | the connection to the server, a copy from FOURTHDOWN |
+| `tw14/recomplauncher.json`, `tw14/package.py` | the file for RecompLauncher, and the script that packs the program with it |
 | `toolkit` | the changes to the ReXGlue SDK, as a patch, with the SDK's licence |
 | `tools` | scripts for tests, measurements and finding code |
 | [`NOTES.md`](NOTES.md) | how it works, what was found out, tests and open points |

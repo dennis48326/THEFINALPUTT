@@ -193,6 +193,18 @@ Open:
 - 30 fps on the practice tee, 60 in menus. With keys only: club changed, ball addressed, a 175 m shot with S and W.
 - Not tested: a real controller in the launcher, and Escape while a save is being written.
 
+### RecompLauncher (2027-01-01)
+
+- `src/data_folder.cpp` (from NHL 11): `--data` and `RECOMPLAUNCHER_DATA`. Without them everything is where it was.
+- The release zip, unpacked in a folder with a space and an accent and started with RecompLauncher's arguments and variables: the game opens
+  at once, from the disc image and from a folder with the disc's files; settings written the way RecompLauncher does were used (window,
+  Vulkan, 1440p, 30 fps); Escape ends it with code 10 and nothing opens after it; another game's disc and a missing one give 20. `--launcher`
+  opens the launcher, and the game comes back to it. Settings, first save, cache, logs and key were all in the data folder.
+- The key is in `online`, which is left out of `saves` in `recomplauncher.json`: RecompLauncher's cloud saves would take it to other PCs, and two PCs with
+  one key throw each other out.
+- The disc's size and CRC32 are Redump's (disc 113291). The file passes RecompLauncher's schema, checked with a small script of our own.
+- Not tried: RecompLauncher itself, a PC without Visual Studio, Linux (Proton).
+
 ## Test tools (`tools`)
 
 For speed: `perf.ps1 <run> "<settings>"` measures Sawgrass hole 2, `gputime.py <csv>` prints fps and GPU times. For 30 against 60:
