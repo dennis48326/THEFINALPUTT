@@ -9,6 +9,8 @@ namespace launcher {
 inline constexpr int kBackToLauncher = 10;
 inline constexpr int kGameStopped = 11;
 inline constexpr int kElsewhere = 12;  // as 10, and the account signed in on another PC meanwhile
+// Only when RecompLauncher started the game: its copy of the game is missing or another release.
+inline constexpr int kNoGame = 20;
 
 // Shows the launcher and runs the game from it, in a second process, until the player quits.
 // `arguments` go to the game.

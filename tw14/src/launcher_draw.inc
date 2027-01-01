@@ -407,7 +407,7 @@ void Window::DrawHome() {
   bool bad = false;
   if (!have_game_) {
     first = L"The disc image is missing.";
-    second = L"Put your Tiger Woods PGA TOUR 14 .iso in the TW14 folder and start this again.";
+    second = L"Put your Tiger Woods PGA TOUR 14 .iso in the folder of the program and start this again.";
     bad = true;
   } else if (state_ == State::kStarting || state_ == State::kRoll) {
     first = L"Starting the game";
@@ -615,7 +615,7 @@ void Window::DrawOnline() {
   static constexpr const wchar_t* kNotes[] = {
       L"One Discord account is one player: your name and friends are the same as in ESPN NFL 2K5 and ESPN NHL 2K5.",
       L"Signed in, the game connects to a server that stands in for Xbox Live and for EA.",
-      L"Matches against others, country clubs, connected tournaments and leaderboards are not there yet.",
+      L"Country clubs, connected tournaments and news are not there yet.",
       L"Without an account everything else in the game works as before.",
   };
   float y = 438;

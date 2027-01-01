@@ -20,9 +20,11 @@
 #include <rex/logging/logger.h>
 #include <rex/path_settings.h>
 #include <rex/setting.h>
+#include <rex/string/text.h>
 #include <rex/ui/ui_system.h>
 #include <rex/utility.h>
 
+#include "data_folder.h"
 #include "disc.h"
 #include "generated/default/tw14_init.h"
 #include "launcher.h"
@@ -190,9 +192,27 @@ class Tw14App : public rex::app::TitleApp {
   rex::ScopeGuard escape_guard_;
 };
 
+// The command line with the SDK's folders and its settings file moved to the data folder. What the
+// player's own arguments say about them comes later and wins.
+static rex::CLIArgList WithDataFolder(const rex::CLIArgList& args, const std::filesystem::path& data) {
+  const auto option = [&](std::string_view name, const char* place) {
+    return std::string(name) + "=" + rex::string::PathToUTF8(data / place);
+  };
+  std::vector<std::string> list{
+      option("--app.config_file", "tw14.toml"), option("--app.user_root", "saves"),
+      option("--app.cache_root", "cache"), option("--app.log_root", "logs")};
+  for (const std::string& argument : args.GetAll()) {
+    if (!argument.starts_with("--data=")) {
+      list.push_back(argument);
+    }
+  }
+  return rex::CLIArgList::Parse(list);
+}
+
 // Without arguments the program is the launcher. The launcher runs it again as the game. With
 // arguments (settings, for tests and shortcuts) the game starts at once. --launcher before them opens
-// the launcher, which hands the rest to the game.
+// the launcher, which hands the rest to the game. --data=<folder> is for both (data_folder.h).
+// RecompLauncher gets the launcher only with --launcher.
 static int Start(const rex::CLIArgList& args) {
   std::vector<std::wstring> arguments;
   int count = 0;
@@ -201,18 +221,37 @@ static int Start(const rex::CLIArgList& args) {
     LocalFree(list);
   }
   const bool asked = std::erase(arguments, L"--launcher") != 0;
-  if (asked || (arguments.empty() && !launcher::IsWaiting())) {
+  constexpr std::wstring_view kData = L"--data=";
+  std::filesystem::path data = DataFolder();
+  std::erase_if(arguments, [&](const std::wstring& argument) {
+    if (!argument.starts_with(kData)) {
+      return false;
+    }
+    data = argument.substr(kData.size());
+    return true;
+  });
+  if (!data.empty()) {
+    SetDataFolder(data);
+    data = DataFolder();
+  }
+  if (asked || (arguments.empty() && !launcher::IsWaiting() && !IsFromRecompLauncher())) {
     return launcher::Run(arguments);
   }
   int code = 0;
   {
     Tw14App app;
-    if (app.Init(args) && app.LaunchTitle()) {
+    const bool ready = static_cast<bool>(app.Init(data.empty() ? args : WithDataFolder(args, data)));
+    const bool launched = ready && app.LaunchTitle();
+    if (launched) {
       app.Run();
     }
     code = app.Shutdown();
+    if (ready && !launched && IsFromRecompLauncher()) {
+      code = launcher::kNoGame;
+    }
   }
-  if ((code == launcher::kBackToLauncher || code == launcher::kElsewhere) && !launcher::IsWaiting()) {
+  if ((code == launcher::kBackToLauncher || code == launcher::kElsewhere) && !launcher::IsWaiting() &&
+      !IsFromRecompLauncher()) {
     launcher::Start(arguments);
   }
   return code;

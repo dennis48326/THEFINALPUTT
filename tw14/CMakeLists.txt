@@ -23,7 +23,7 @@ set(LIVE_HOME "${LIVE_TREE}" CACHE PATH "The folder with live/")
 include(${LIVE_HOME}/live/live.cmake)
 
 enable_language(RC)
-add_executable(tw14 WIN32 src/main.cpp src/disc.cpp src/launcher.cpp src/online.cpp src/settings_file.cpp src/tw14.rc ${LIVE360_SOURCES})
+add_executable(tw14 WIN32 src/main.cpp src/data_folder.cpp src/disc.cpp src/launcher.cpp src/online.cpp src/settings_file.cpp src/tw14.rc ${LIVE360_SOURCES})
 target_include_directories(tw14 PRIVATE ${LIVE_DIR})
 target_link_libraries(tw14 PRIVATE d2d1 d3d11 dxgi dwrite dwmapi shell32 user32 xinput ${LIVE_LIBRARIES})
 rexglue_setup_target(tw14)

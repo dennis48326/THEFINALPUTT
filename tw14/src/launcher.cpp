@@ -30,6 +30,7 @@
 #include <random>
 #include <tuple>
 
+#include "data_folder.h"
 #include "disc.h"
 #include "live360.h"
 #include "live_discord.h"
@@ -128,8 +129,8 @@ class Window {
   explicit Window(const std::vector<std::wstring>& arguments)
       : arguments_(arguments),
         program_(ProgramPath()),
-        settings_(program_.parent_path() / "tw14.toml"),
-        have_game_(!FindDisc().empty()) {}
+        settings_(SettingsPath()),
+        have_game_(FindGame()) {}
 
   int Run();
 
@@ -204,6 +205,22 @@ class Window {
     return name;
   }
 
+  std::filesystem::path SettingsPath() const {
+    const std::filesystem::path data = DataFolder();
+    return (data.empty() ? program_.parent_path() : data) / "tw14.toml";
+  }
+  // The disc named on the command line, or else the one that is found.
+  bool FindGame() const {
+    for (const std::wstring& argument : arguments_) {
+      if (argument.starts_with(L"--game_data_root=") || argument.starts_with(L"--title.game_root=")) {
+        const std::filesystem::path game = argument.substr(argument.find(L'=') + 1);
+        std::error_code error;
+        return std::filesystem::exists(std::filesystem::is_directory(game, error) ? game / "default.xex" : game, error);
+      }
+    }
+    return !FindDisc().empty();
+  }
+
   std::vector<std::wstring> arguments_;
   std::filesystem::path program_;
   SettingsFile settings_;
@@ -256,7 +273,7 @@ class Window {
 // Settings
 
 void Window::LoadSettings() {
-  settings_ = SettingsFile(program_.parent_path() / "tw14.toml");
+  settings_ = SettingsFile(SettingsPath());
   player_ = settings_.Get("tw14.discord_name", "");
   const auto number = [&](const char* key, const char* fallback) {
     return std::atof(settings_.Get(key, fallback).c_str());
@@ -490,7 +507,7 @@ void Window::GameEnded(DWORD code) {
   if (code == kElsewhere) {
     message_ = L"You were signed out: your Discord account signed in on another PC. Each PC needs its own.";
   } else if (bad_news_) {
-    message_ = L"The game stopped by itself. The log is in the logs folder beside the program.";
+    message_ = L"The game stopped by itself. The log is in the logs folder.";
   } else if (minutes >= 1) {
     message_ = L"Back in the clubhouse after " + std::to_wstring(minutes) +
                (minutes == 1 ? L" minute." : L" minutes.");
